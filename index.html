@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Luz en la elipse</title>
+<meta name="claude:search" content="Simulación animada de una elipse con sus dos focos: una bolita de luz con estela sale de un foco, rebota en la elipse y pasa por el otro foco, y cada vez que cruza un foco se duplica. Al llegar a un límite las bolitas se dividen entre dos hasta quedar una, o en modo sin límite crecen hasta cientos de miles. Fondo nocturno con trazos luminosos de colores dibujados con WebGL, parecido a un billar elíptico o a un experimento de óptica.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#04060d;--ink:#e9ecf5;--dim:#8b93ab;--panel:rgba(12,16,30,.8);--line:rgba(255,255,255,.12);--acc:#ffcf5a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#ov{cursor:crosshair}
+header{position:fixed;top:14px;left:16px;right:16px;pointer-events:none;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.05;font-weight:600}
+header p{margin:4px 0 0;color:var(--dim);font-size:14px;max-width:48ch}
+#stats{text-align:right;font-size:14px;color:var(--dim)}
+#stats b{display:block;font-size:clamp(26px,5vw,40px);line-height:1;color:var(--acc);font-weight:600;font-variant-numeric:tabular-nums}
+#phase{color:var(--ink)}
+form{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);width:min(1180px,calc(100% - 24px));background:var(--panel);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:14px;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+form.hide{display:none}
+label{display:grid;font-size:13px;color:var(--dim);flex:1 1 130px}
+label span{display:flex;justify-content:space-between;gap:6px}
+label output{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+label.chk{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-height:44px;color:var(--ink);font-size:14px;cursor:pointer}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+.btns{display:flex;gap:8px;flex:0 0 auto}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);color:#1b1400;border-color:transparent;font-weight:600}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#toggle{position:fixed;right:14px;bottom:14px;display:none}
+form.hide ~ #toggle{display:block}
+#nogl{position:fixed;inset:40% 16px auto;text-align:center;display:none}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="ov"></canvas>
+<header>
+  <div>
+    <h1>Luz en la elipse</h1>
+    <p>Todo rayo que sale de un foco rebota en la elipse y pasa por el otro. Cada paso por un foco duplica la bolita; al llegar al límite se dividen entre dos hasta quedar una, y el ciclo vuelve a empezar. Clic para lanzar otra.</p>
+  </div>
+  <div id="stats"><b id="count">1</b>bolitas · <span id="hits">0</span> pasos por foco<br><span id="phase">creciendo</span> · <span id="fps">–</span> fps</div>
+</header>
+<p id="nogl">Este navegador no tiene WebGL, que la animación necesita.</p>
+<form id="f">
+  <div class="btns">
+    <button type="button" class="main" id="play">Pausa</button>
+    <button type="button" id="reset">Reiniciar</button>
+    <button type="button" id="snd" aria-pressed="false">Sonido: no</button>
+    <button type="button" id="hide" aria-label="Ocultar controles">Ocultar</button>
+  </div>
+  <label for="vol"><span>Volumen <output id="volO"></output></span><input type="range" id="vol" min="0" max="100" step="1" value="60"></label>
+  <label for="speed"><span>Velocidad <output id="speedO"></output></span><input type="range" id="speed" min="0.1" max="2" step="0.05" value="0.6"></label>
+  <label for="ecc"><span>Excentricidad <output id="eccO"></output></span><input type="range" id="ecc" min="0.2" max="0.95" step="0.01" value="0.75"></label>
+  <label for="spread"><span>Dispersión <output id="spreadO"></output></span><input type="range" id="spread" min="2" max="90" step="1" value="25"></label>
+  <label for="trail"><span>Estela <output id="trailO"></output></span><input type="range" id="trail" min="5" max="120" step="1" value="45"></label>
+  <label for="lim"><span>Límite <output id="limO"></output></span><input type="range" id="lim" min="1" max="20" step="1" value="8"></label>
+  <label class="chk" for="inf"><input type="checkbox" id="inf"> Sin límite</label>
+</form>
+<button type="button" id="toggle">Controles</button>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:$('lim'),vol:$('vol')};
+const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%'};
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
+const TOL=0.004,COOL=0.03;
+
+// ---------- simulación: arreglos tipados (sin objetos por bolita) ----------
+let cap=0,N=0,PX,PY,X,Y,DX,DY,CO,G,VP,VL;
+function grow(need){
+  if(need<=cap)return;
+  let nc=Math.max(1024,cap);while(nc<need)nc*=2;nc=Math.min(nc,HARD);
+  const re=(A,T,k=1)=>{const b=new T(nc*k);if(A)b.set(A.subarray(0,N*k));return b};
+  PX=re(PX,Float32Array);PY=re(PY,Float32Array);X=re(X,Float32Array);Y=re(Y,Float32Array);
+  DX=re(DX,Float32Array);DY=re(DY,Float32Array);CO=re(CO,Float32Array);G=re(G,Uint16Array);
+  VP=new Float32Array(nc*3);VL=new Float32Array(nc*6);cap=nc;
+}
+function add(x,y,ang,g){
+  if(N>=HARD)return;grow(N+1);
+  X[N]=PX[N]=x;Y[N]=PY[N]=y;DX[N]=Math.cos(ang);DY[N]=Math.sin(ang);CO[N]=COOL;G[N]=g;N++;
+}
+
+let a=1,b=1,c=0,ia2=1,ib2=1,hits=0,shrinking=false,par=0,pulses=[],running=!reduce;
+function limit(){return $('inf').checked?HARD:2**(+ui.lim.value)}
+function shape(){const e=+ui.ecc.value;c=e;b=Math.sqrt(1-e*e);ia2=1;ib2=1/(b*b)}
+function pulse(x){if(pulses.length<40)pulses.push({x,t:0})}
+
+function step(ds){
+  const n0=N,lim=limit(),spr=(+ui.spread.value)*Math.PI/180;
+  for(let i=n0-1;i>=0;i--){
+    let x=X[i],y=Y[i],dx=DX[i],dy=DY[i],co=CO[i],g=G[i],rem=ds,dead=false,guard=0;
+    PX[i]=x;PY[i]=y;
+    while(rem>1e-12&&guard++<12){
+      // distancia hasta la pared a lo largo de la dirección (raíz positiva)
+      const A=dx*dx*ia2+dy*dy*ib2,B=2*(x*dx*ia2+y*dy*ib2),C=x*x*ia2+y*y*ib2-1;
+      const tw=Math.max(0,(-B+Math.sqrt(Math.max(0,B*B-4*A*C)))/(2*A));
+      const seg=Math.min(rem,tw),t0=co>0?co:0;
+      // ¿cruza un foco en este tramo?
+      let tf=-1,fxh=0;
+      if(seg>=t0)for(let k=0;k<2;k++){
+        const fx=k?c:-c,t=(fx-x)*dx-y*dy;
+        if(t>=t0&&t<=seg&&Math.abs((fx-x)*dy+y*dx)<TOL&&(tf<0||t<tf)){tf=t;fxh=fx}
+      }
+      if(tf>=0){
+        x=fxh;y=0;rem-=tf;co=COOL;g++;hits++;pulse(fxh);
+        if(!shrinking&&N>=lim&&lim<HARD){shrinking=true;par=0}
+        if(shrinking){
+          par^=1;
+          if(par&&N>1){dead=true;evDiv++;evG=g;break}   // se divide entre dos: una de cada dos desaparece
+        }else if(N<lim){
+          const s=spr*(0.4+0.6*Math.random())*(Math.random()<.5?-1:1),an=Math.atan2(dy,dx)+s;
+          add(fxh,0,an,g);evDup++;evG=g;
+        }
+        continue;
+      }
+      x+=dx*seg;y+=dy*seg;rem-=seg;co-=seg;
+      if(seg>=tw){   // rebote: reflexión respecto a la normal de la elipse
+        let mx=x*ia2,my=y*ib2;const ml=Math.hypot(mx,my);mx/=ml;my/=ml;
+        const d=dx*mx+dy*my;dx-=2*d*mx;dy-=2*d*my;
+        x-=mx*1e-7;y-=my*1e-7;
+      }
+    }
+    if(dead){        // quitar en O(1): la última ocupa su lugar
+      const l=--N;
+      if(i!==l){PX[i]=PX[l];PY[i]=PY[l];X[i]=X[l];Y[i]=Y[l];DX[i]=DX[l];DY[i]=DY[l];CO[i]=CO[l];G[i]=G[l]}
+    }else{X[i]=x;Y[i]=y;DX[i]=dx;DY[i]=dy;CO[i]=co;G[i]=g}
+  }
+  if(shrinking&&N<=1)shrinking=false;
+}
+
+// ---------- WebGL ----------
+const cv=$('gl'),ov=$('ov'),o=ov.getContext('2d');
+const gl=cv.getContext('webgl',{antialias:false,alpha:false,premultipliedAlpha:false,preserveDrawingBuffer:false});
+if(!gl){$('nogl').style.display='block'}
+const VS=`attribute vec2 p;attribute float g;uniform vec2 c,res;uniform float s,ps;varying float vg;
+void main(){vec2 q=c+p*s;gl_Position=vec4(q.x/res.x*2.-1.,1.-q.y/res.y*2.,0,1);gl_PointSize=ps;vg=g;}`;
+const HUE=`vec3 hc(float g){float h=fract((42.+mod(g,10.)*36.)/360.);return clamp(abs(mod(h*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);}`;
+const FL=`precision mediump float;varying float vg;uniform float k;${HUE}
+void main(){gl_FragColor=vec4(mix(hc(vg),vec3(1.),.3)*k,1.);}`;
+const FP=`precision mediump float;varying float vg;uniform float k;${HUE}
+void main(){vec2 d=gl_PointCoord-.5;float r=dot(d,d)*4.;if(r>1.)discard;
+vec3 col=hc(vg)*exp(-r*4.)*.8+vec3(exp(-r*22.));gl_FragColor=vec4(col*k,1.);}`;
+const VQ=`attribute vec2 p;varying vec2 uv;void main(){uv=p*.5+.5;gl_Position=vec4(p,0,1);}`;
+const FQ=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform float f,sub;
+void main(){gl_FragColor=vec4(max(texture2D(t,uv).rgb*f-sub,0.),1.);}`;
+function prog(v,f){
+  const p=gl.createProgram();
+  for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);gl.attachShader(p,sh)}
+  gl.linkProgram(p);
+  const u={},n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+  for(let i=0;i<n;i++){const nm=gl.getActiveUniform(p,i).name;u[nm]=gl.getUniformLocation(p,nm)}
+  return{p,u,ap:gl.getAttribLocation(p,'p'),ag:gl.getAttribLocation(p,'g')};
+}
+let PL,PP,PQ,bufP,bufL,bufQ,tex=[],fbo=[],cur=0,fw=0,fh=0;
+if(gl){
+  PL=prog(VS,FL);PP=prog(VS,FP);PQ=prog(VQ,FQ);
+  bufP=gl.createBuffer();bufL=gl.createBuffer();bufQ=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,bufQ);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+}
+function targets(){
+  for(let i=0;i<2;i++){
+    if(tex[i])gl.deleteTexture(tex[i]);if(fbo[i])gl.deleteFramebuffer(fbo[i]);
+    tex[i]=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex[i]);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,fw,fh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+    fbo[i]=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fbo[i]);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex[i],0);
+    gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+}
+function clearTrails(){if(!gl)return;for(const f of fbo){gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+
+// ---------- tamaño y escala ----------
+let W=0,H=0,dpr=1,S=1,cx=0,cy=0;
+function geom(){
+  shape();
+  const f=$('f'),top=document.querySelector('header').getBoundingClientRect().bottom+12;
+  const bot=f.classList.contains('hide')?H-12:f.getBoundingClientRect().top-12;
+  const room=Math.max(120,bot-top);
+  S=Math.min(W*0.46,(room*0.5-14)/b);cx=W/2;cy=top+room/2;
+}
+function resize(){
+  dpr=Math.min(devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;
+  ov.width=W*dpr;ov.height=H*dpr;o.setTransform(dpr,0,0,dpr,0,0);
+  if(gl){cv.width=fw=Math.round(W*dpr);cv.height=fh=Math.round(H*dpr);targets()}
+  geom();
+}
+const ro=new ResizeObserver(resize);ro.observe(document.body);
+
+function reset(){
+  shape();N=0;hits=0;shrinking=false;pulses=[];
+  add(-c,0,-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5),0);
+  pulse(-c);clearTrails();
+}
+
+// ---------- dibujo ----------
+function attribs(P){
+  gl.enableVertexAttribArray(P.ap);gl.vertexAttribPointer(P.ap,2,gl.FLOAT,false,12,0);
+  gl.enableVertexAttribArray(P.ag);gl.vertexAttribPointer(P.ag,1,gl.FLOAT,false,12,8);
+}
+function useScene(P,k,ps){
+  gl.useProgram(P.p);gl.uniform2f(P.u.c,cx*dpr,cy*dpr);gl.uniform2f(P.u.res,fw,fh);
+  gl.uniform1f(P.u.s,S*dpr);gl.uniform1f(P.u.ps,ps);gl.uniform1f(P.u.k,k);
+}
+function quad(t,f,sub){
+  gl.useProgram(PQ.p);gl.bindBuffer(gl.ARRAY_BUFFER,bufQ);
+  gl.enableVertexAttribArray(PQ.ap);gl.vertexAttribPointer(PQ.ap,2,gl.FLOAT,false,0,0);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.uniform1i(PQ.u.t,0);gl.uniform1f(PQ.u.f,f);gl.uniform1f(PQ.u.sub,sub);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+function upload(){
+  for(let i=0,j=0,l=0;i<N;i++,j+=3,l+=6){
+    const g=G[i];
+    VP[j]=X[i];VP[j+1]=Y[i];VP[j+2]=g;
+    VL[l]=PX[i];VL[l+1]=PY[i];VL[l+2]=g;VL[l+3]=X[i];VL[l+4]=Y[i];VL[l+5]=g;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,bufP);gl.bufferData(gl.ARRAY_BUFFER,VP.subarray(0,N*3),gl.STREAM_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bufL);gl.bufferData(gl.ARRAY_BUFFER,VL.subarray(0,N*6),gl.STREAM_DRAW);
+}
+function render(dt,moved){
+  if(!gl)return;
+  upload();
+  const k=Math.min(1,18/Math.sqrt(N)),tiny=Math.max(2,Math.min(5,5*Math.sqrt(400/N)))*dpr;
+  gl.viewport(0,0,fw,fh);
+  if(moved){
+    // la estela: la capa anterior se apaga un poco y encima se dibuja el tramo recorrido
+    const nxt=1-cur;gl.bindFramebuffer(gl.FRAMEBUFFER,fbo[nxt]);gl.disable(gl.BLEND);
+    quad(tex[cur],Math.pow(0.03,dt*60/(+ui.trail.value)),2/255);
+    gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+    useScene(PL,k,1);gl.bindBuffer(gl.ARRAY_BUFFER,bufL);attribs(PL);gl.drawArrays(gl.LINES,0,N*2);
+    useScene(PP,k*0.7,tiny);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+    cur=nxt;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.BLEND);
+  quad(tex[cur],1,0);
+  // cabezas de luz
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  const big=Math.max(3,Math.min(36,36*Math.sqrt(60/N)))*dpr;
+  useScene(PP,Math.min(1,26/Math.sqrt(N)),big);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+}
+function overlay(dt){
+  o.clearRect(0,0,W,H);
+  o.beginPath();o.ellipse(cx,cy,a*S,b*S,0,0,Math.PI*2);
+  o.lineWidth=10;o.strokeStyle='rgba(255,214,120,.06)';o.stroke();
+  o.lineWidth=2;o.strokeStyle='rgba(255,214,120,.55)';o.stroke();
+  o.setLineDash([4,6]);o.lineWidth=1;o.strokeStyle='rgba(255,255,255,.12)';
+  o.beginPath();o.moveTo(cx-S,cy);o.lineTo(cx+S,cy);o.stroke();o.setLineDash([]);
+  o.font='600 13px Outfit,system-ui,sans-serif';o.textAlign='center';
+  for(const[fx,l]of[[-c,'F₁'],[c,'F₂']]){
+    o.fillStyle='rgba(255,255,255,.9)';o.beginPath();o.arc(cx+fx*S,cy,3.5,0,Math.PI*2);o.fill();
+    o.fillStyle='rgba(233,236,245,.75)';o.fillText(l,cx+fx*S,cy+24);
+  }
+  for(const u of pulses){
+    u.t+=dt;const q=u.t/0.9;if(q>=1)continue;
+    o.beginPath();o.arc(cx+u.x*S,cy,4+q*28,0,Math.PI*2);o.lineWidth=2;
+    o.strokeStyle=shrinking?`rgba(140,200,255,${0.6*(1-q)})`:`rgba(255,230,160,${0.6*(1-q)})`;o.stroke();
+  }
+  pulses=pulses.filter(u=>u.t<0.9);
+}
+
+// ---------- sonido (Web Audio) ----------
+let AC=null,master,wet,dfilt,sound=false,lastNote=0,evDup=0,evDiv=0,evG=0;
+const SCALE=[0,2,4,7,9,12,14,16,19,21];          // pentatónica: siempre suena armónico
+const vol=()=>((+ui.vol.value)/100)**2*0.9;
+function audioInit(){
+  AC=new(window.AudioContext||window.webkitAudioContext)();
+  master=AC.createGain();master.gain.value=vol();master.connect(AC.destination);
+  // eco suave para que las notas brillen
+  const dl=AC.createDelay(1),fb=AC.createGain(),lp=AC.createBiquadFilter();
+  dl.delayTime.value=0.28;fb.gain.value=0.35;lp.frequency.value=2500;
+  wet=AC.createGain();wet.gain.value=0.5;
+  wet.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(master);
+  // zumbido de fondo: se abre más cuantas más bolitas hay
+  dfilt=AC.createBiquadFilter();dfilt.type='lowpass';dfilt.frequency.value=180;dfilt.Q.value=5;
+  const dg=AC.createGain();dg.gain.value=0.045;dfilt.connect(dg);dg.connect(master);
+  for(const f of[55,55.35,82.6]){const os=AC.createOscillator();os.type='sawtooth';os.frequency.value=f;os.connect(dfilt);os.start()}
+}
+function note(freq,dur,div,amp){
+  const t=AC.currentTime,g=AC.createGain();
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(amp,t+0.008);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  g.connect(master);g.connect(wet);
+  (div?[['triangle',1,1]]:[['sine',1,1],['triangle',2,0.25],['sine',3.01,0.08]]).forEach(([ty,m,lv])=>{
+    const os=AC.createOscillator(),og=AC.createGain();os.type=ty;os.frequency.setValueAtTime(freq*m,t);
+    if(div)os.frequency.exponentialRampToValueAtTime(freq*m*0.5,t+dur);
+    og.gain.value=lv;os.connect(og);og.connect(g);os.start(t);os.stop(t+dur+0.05);
+  });
+}
+function sounds(){
+  if(!sound||!AC||!running){evDup=evDiv=0;return}
+  const now=AC.currentTime;
+  dfilt.frequency.setTargetAtTime(160+240*Math.log2(N+1),now,0.4);
+  const tot=evDup+evDiv;
+  if(!tot||now-lastNote<0.07)return;            // como máximo ~14 notas por segundo
+  lastNote=now;
+  const f=440*2**(SCALE[evG%10]/12),amp=0.22/Math.sqrt(1+Math.log2(tot));
+  if(evDiv>evDup)note(f*0.5,0.7,true,amp);else note(f,1.5,false,amp);
+  evDup=evDiv=0;
+}
+
+// ---------- bucle ----------
+let last=0,frames=0,acc=0;
+function stats(){
+  $('count').textContent=N.toLocaleString('es');
+  $('hits').textContent=hits.toLocaleString('es');
+  $('phase').textContent=shrinking?'dividiéndose entre dos':$('inf').checked?(N>=HARD?'tope de memoria alcanzado':'creciendo sin límite'):'creciendo';
+  $('fps').textContent=Math.round(frames/acc);frames=0;acc=0;
+}
+function loop(t){
+  const dt=Math.min(0.05,(t-last)/1000||0);last=t;
+  if(running)step((+ui.speed.value)*dt*0.9);
+  render(dt,running);overlay(running?dt:0);sounds();
+  frames++;acc+=dt;if(acc>0.4)stats();
+  requestAnimationFrame(loop);
+}
+
+// ---------- controles ----------
+for(const k in ui){const out=$(k+'O'),show=()=>out.textContent=fmt[k](ui[k].value);ui[k].addEventListener('input',show);show()}
+ui.ecc.addEventListener('input',()=>{geom();reset()});
+$('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;if($('inf').checked)shrinking=false});
+$('play').addEventListener('click',()=>{
+  running=!running;$('play').textContent=running?'Pausa':'Seguir';
+  if(AC&&sound)(running?AC.resume():AC.suspend()).catch(()=>{});
+});
+$('snd').addEventListener('click',async()=>{
+  try{
+    if(!AC)audioInit();
+    sound=!sound;
+    if(sound&&running)await AC.resume();else await AC.suspend();
+  }catch(e){sound=false}
+  $('snd').textContent=sound?'Sonido: sí':'Sonido: no';$('snd').setAttribute('aria-pressed',sound);
+});
+ui.vol.addEventListener('input',()=>{if(AC)master.gain.setTargetAtTime(vol(),AC.currentTime,0.05)});
+$('reset').addEventListener('click',reset);
+$('hide').addEventListener('click',()=>{$('f').classList.add('hide');geom();clearTrails()});
+$('toggle').addEventListener('click',()=>{$('f').classList.remove('hide');geom();clearTrails()});
+$('f').addEventListener('submit',e=>e.preventDefault());
+addEventListener('keydown',e=>{if(e.code==='Space'&&!/BUTTON|INPUT/.test(e.target.tagName)){e.preventDefault();$('play').click()}});
+ov.addEventListener('click',e=>{
+  const x=(e.clientX-cx)/S,y=(e.clientY-cy)/S,fx=Math.abs(x+c)<Math.abs(x-c)?-c:c;
+  if(Math.hypot(x-fx,y)<1e-3||N>=HARD)return;
+  add(fx,0,Math.atan2(y,x-fx),0);pulse(fx);
+  if(sound&&AC&&running)note(880,1.2,false,0.18);
+});
+
+resize();reset();
+if(reduce)$('play').textContent='Seguir';
+requestAnimationFrame(loop);
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
