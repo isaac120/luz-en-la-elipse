@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Luz en la elipse</title>
 <meta name="claude:search" content="Simulación animada de óptica: bolitas de luz con estela salen de un foco, rebotan en una elipse, un círculo o dos parábolas que comparten foco, y se duplican cada vez que cruzan un foco. Se pueden arrastrar los focos, ver un modo explicación con la normal y los ángulos iguales, elegir cómo se dividen al llegar al límite, cargar escenas y copiar un enlace con la configuración. Fondo nocturno con trazos luminosos de colores dibujados con WebGL, parecido a un billar elíptico.">
+<meta name="description" content="Bolitas de luz que rebotan en una elipse y se duplican al pasar por los focos. Simulación con WebGL y sonido.">
+<meta property="og:title" content="Luz en la elipse">
+<meta property="og:description" content="Bolitas de luz que rebotan en una elipse y se duplican al pasar por los focos. Hasta millones, calculadas en la tarjeta gráfica.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://isaac120.github.io/luz-en-la-elipse/">
+<meta property="og:image" content="https://isaac120.github.io/luz-en-la-elipse/img/vista-previa.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -131,6 +140,7 @@ form.hide ~ #toggle{display:block}
 </form>
 <button type="button" id="toggle">Controles</button>
 
+<script src="js/fisica.js"></script>
 <script>
 {
 const $=id=>document.getElementById(id);
@@ -138,104 +148,39 @@ const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:
 const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%',dvol:v=>v+'%'};
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
-const TOL=0.004,COOL=0.03,P=0.5;   // P: distancia focal de las parábolas
+const{TOL,COOL,P}=window.Fisica;   // P: distancia focal de las parábolas
 
-// ---------- simulación: arreglos tipados (sin objetos por bolita) ----------
-let dirty=true,cap=0,N=0,PX,PY,X,Y,DX,DY,CO,G,VP,VL;
-function grow(need){
-  if(need<=cap)return;
-  let nc=Math.max(1024,cap);while(nc<need)nc*=2;nc=Math.min(nc,HARD);
-  const re=(A,T,k=1)=>{const b=new T(nc*k);if(A)b.set(A.subarray(0,N*k));return b};
-  PX=re(PX,Float32Array);PY=re(PY,Float32Array);X=re(X,Float32Array);Y=re(Y,Float32Array);
-  DX=re(DX,Float32Array);DY=re(DY,Float32Array);CO=re(CO,Float32Array);G=re(G,Uint16Array);
-  VP=new Float32Array(nc*3);VL=new Float32Array(nc*6);cap=nc;
-}
-function add(x,y,ang,g){
-  if(N>=HARD)return;grow(N+1);
-  X[N]=PX[N]=x;Y[N]=PY[N]=y;DX[N]=Math.cos(ang);DY[N]=Math.sin(ang);CO[N]=COOL;G[N]=g;N++;dirty=true;
-}
+// ---------- simulación en la CPU: la física vive en js/fisica.js (la misma que usan las pruebas) ----------
+const Fis=window.Fisica;
+let dirty=true,N=0,VP=null,VL=null,pob=null;   // pob: población de bolitas (se crea al saber el tope)
+function add(x,y,ang,g){if(pob.add(x,y,ang,g)){N=pob.N;dirty=true}}
 
-let a=1,b=1,c=0,ia2=1,ib2=1,hits=0,shrinking=false,par=0,pulses=[],running=!reduce;
-// SK: 0 = elipse o círculo, 1 = dos parábolas con el foco común en el origen
-let SK=0,FOC=[[0,0]],NX=0,NY=0,PAL=0;
+let a=1,b=1,c=0,ia2=1,ib2=1,hits=0,shrinking=false,pulses=[],running=!reduce;
+// SK: 0 = elipse o círculo, 1 = dos parábolas con el foco común en el origen. FM: la figura actual
+let SK=0,FOC=[[0,0]],FM=Fis.forma('elipse',0.75),PAL=0;
 // destellos en el borde: unos pocos rebotes por cuadro, elegidos al azar
-let flashes=[],fBudget=0,fProb=1;
+let flashes=[];
 // sin límite: el tope es la memoria (HARD) o lo que aguante el equipo (perfCap, se ajusta solo)
 let perfCap=Infinity;
 function limit(){return $('inf').checked?Math.min(HARD,perfCap):2**(+ui.lim.value)}
-function shape(){
-  const f=$('fig').value;
-  if(f==='parabola'){SK=1;b=P;c=0;FOC=[[0,0]];return}
-  SK=0;const e=f==='circulo'?0:+ui.ecc.value;
-  c=e;b=Math.sqrt(1-e*e);ia2=1;ib2=1/(b*b);FOC=e?[[-c,0],[c,0]]:[[0,0]];
-}
+function shape(){FM=Fis.forma($('fig').value,+ui.ecc.value);({SK,b,c,ia2,ib2,FOC}=FM)}
 function pulse(x,y){if(pulses.length<40)pulses.push({x,y,t:0})}
 
-// menor t>0 en que A·t²+B·t+C pasa de negativo a positivo (salida de la región)
-function exitRoot(A,B,C){
-  if(A<1e-12)return B>1e-12?Math.max(0,-C/B):Infinity;
-  const D=B*B-4*A*C;if(D<0)return Infinity;
-  return Math.max(0,(-B+Math.sqrt(D))/(2*A));
-}
-// distancia hasta la pared a lo largo de la dirección
-function wallT(x,y,dx,dy){
-  if(SK===0)return exitRoot(dx*dx*ia2+dy*dy*ib2,2*(x*dx*ia2+y*dy*ib2),x*x*ia2+y*y*ib2-1);
-  // arriba: x² + 4P(y−P) ≤ 0   ·   abajo: x² − 4P(y+P) ≤ 0
-  const q=4*P;
-  return Math.min(exitRoot(dx*dx,2*x*dx+q*dy,x*x+q*(y-P)),exitRoot(dx*dx,2*x*dx-q*dy,x*x-q*(y+P)));
-}
-// normal hacia afuera en un punto del borde (queda en NX, NY)
-function normalAt(x,y){
-  let mx,my;
-  if(SK===0){mx=x*ia2;my=y*ib2}else{mx=2*x;my=y>=0?4*P:-4*P}
-  const ml=Math.hypot(mx,my);NX=mx/ml;NY=my/ml;
-}
-
 function step(ds){
-  fBudget=$('flash').checked&&flashes.length<90?6:0;fProb=Math.min(1,10/Math.max(1,N));
+  let fBudget=$('flash').checked&&flashes.length<90?6:0;const fProb=Math.min(1,10/Math.max(1,N));
   const sPos=sound&&$('tono').value==='pos';   // notas por rebote: guardar dónde rebotan
-  const n0=N,lim=limit(),unl=$('inf').checked,dm=+$('dm').value,spr=(+ui.spread.value)*Math.PI/180,nf=FOC.length;
-  for(let i=n0-1;i>=0;i--){
-    let x=X[i],y=Y[i],dx=DX[i],dy=DY[i],co=CO[i],g=G[i],rem=ds,dead=false,guard=0;
-    PX[i]=x;PY[i]=y;
-    while(rem>1e-12&&guard++<12){
-      const tw=wallT(x,y,dx,dy),seg=Math.min(rem,tw),t0=co>0?co:0;
-      // ¿cruza un foco en este tramo?
-      let tf=-1,fxh=0,fyh=0;
-      if(seg>=t0)for(let k=0;k<nf;k++){
-        const fx=FOC[k][0],fy=FOC[k][1],t=(fx-x)*dx+(fy-y)*dy;
-        if(t>=t0&&t<=seg&&Math.abs((fx-x)*dy-(fy-y)*dx)<TOL&&(tf<0||t<tf)){tf=t;fxh=fx;fyh=fy}
-      }
-      if(tf>=0){
-        x=fxh;y=fyh;rem-=tf;co=COOL;g++;hits++;pulse(fxh,fyh);evPan+=fxh;evPanN++;
-        if(!shrinking&&N>=lim&&!unl&&dm!==3){shrinking=true;par=0}
-        if(shrinking){
-          par^=1;
-          if(par&&N>1){dead=true;evDiv++;evG=g;break}   // se divide entre dos: una de cada dos desaparece
-        }else if(N<lim){
-          const s=spr*(0.4+0.6*Math.random())*(Math.random()<.5?-1:1),an=Math.atan2(dy,dx)+s;
-          add(fxh,fyh,an,g);evDup++;evG=g;
-        }else if(dm===3&&!unl){       // en el límite: en vez de duplicarse, se desvía
-          const an=Math.atan2(dy,dx)+spr*(0.4+0.6*Math.random())*(Math.random()<.5?-1:1);
-          dx=Math.cos(an);dy=Math.sin(an);evDup++;evG=g;
-        }
-        continue;
-      }
-      x+=dx*seg;y+=dy*seg;rem-=seg;co-=seg;
-      if(seg>=tw){   // rebote: reflexión respecto a la normal del borde
-        normalAt(x,y);
-        const d=dx*NX+dy*NY;dx-=2*d*NX;dy-=2*d*NY;
-        if(fBudget>0&&Math.random()<fProb){flashes.push({x,y,g,t:0});fBudget--}
-        if(sPos){evB++;evBA=Math.atan2(y/b,x);evBX=x}
-        x-=NX*1e-7;y-=NY*1e-7;
-      }
-    }
-    if(dead){        // quitar en O(1): la última ocupa su lugar
-      const l=--N;
-      if(i!==l){PX[i]=PX[l];PY[i]=PY[l];X[i]=X[l];Y[i]=Y[l];DX[i]=DX[l];DY[i]=DY[l];CO[i]=CO[l];G[i]=G[l]}
-    }else{X[i]=x;Y[i]=y;DX[i]=dx;DY[i]=dy;CO[i]=co;G[i]=g}
-  }
-  if(shrinking&&N<=(dm===2?Math.max(1,lim>>1):1))shrinking=false;
+  const hooks={
+    onFocus(fx,fy){hits++;pulse(fx,fy);evPan+=fx;evPanN++},
+    onDup(g){evDup++;evG=g},
+    onDiv(g){evDiv++;evG=g},
+  };
+  if(fBudget||sPos)hooks.onBounce=(x,y,g)=>{
+    if(fBudget>0&&Math.random()<fProb){flashes.push({x,y,g,t:0});fBudget--}
+    if(sPos){evB++;evBA=Math.atan2(y/b,x);evBX=x}
+  };
+  pob.shrinking=shrinking;
+  pob.step(FM,ds,{lim:limit(),unl:$('inf').checked,dm:+$('dm').value,spr:(+ui.spread.value)*Math.PI/180},hooks);
+  shrinking=pob.shrinking;N=pob.N;
 }
 
 // ---------- rayo guía del modo explicación ----------
@@ -244,13 +189,13 @@ function ghostReset(ang){const F=FOC[0];gh={x:F[0],y:F[1],dx:Math.cos(ang),dy:Ma
 function ghostStep(ds){
   let rem=ds,guard=0;
   while(rem>1e-12&&guard++<12){
-    const tw=wallT(gh.x,gh.y,gh.dx,gh.dy),seg=Math.min(rem,tw);
+    const tw=Fis.wallT(FM,gh.x,gh.y,gh.dx,gh.dy),seg=Math.min(rem,tw);
     gh.x+=gh.dx*seg;gh.y+=gh.dy*seg;rem-=seg;
     if(seg>=tw){
-      normalAt(gh.x,gh.y);
-      const ix=gh.dx,iy=gh.dy,d=ix*NX+iy*NY;gh.dx-=2*d*NX;gh.dy-=2*d*NY;
-      gh.hit={x:gh.x,y:gh.y,nx:NX,ny:NY,ix,iy,ox:gh.dx,oy:gh.dy};
-      gh.x-=NX*1e-7;gh.y-=NY*1e-7;
+      const n=Fis.normalAt(FM,gh.x,gh.y),ix=gh.dx,iy=gh.dy;
+      [gh.dx,gh.dy]=Fis.reflect(ix,iy,n.x,n.y);
+      gh.hit={x:gh.x,y:gh.y,nx:n.x,ny:n.y,ix,iy,ox:gh.dx,oy:gh.dy};
+      gh.x-=n.x*1e-7;gh.y-=n.y*1e-7;
       gh.pts.push([gh.x,gh.y]);if(gh.pts.length>4)gh.pts.shift();
     }
   }
@@ -269,6 +214,7 @@ const gl=location.hash==='#modo-2d'?null:(cv.getContext('webgl2',GLO)||cv.getCon
 const c2=gl?null:cv.getContext('2d');
 if(!gl){HARD=1<<12;ui.lim.max=12;if(+ui.lim.value>12)ui.lim.value=12}   // plan B: canvas 2D con límite bajo
 if(!gl&&!c2)$('nogl').style.display='block';
+pob=new Fis.Poblacion(HARD);
 // formato de la capa de estelas: 16 bits por canal si se puede (estelas suaves, sin rastro gris)
 let TF=null;
 function texFormat(){
@@ -570,7 +516,9 @@ function gpuStep(ds){
   gl.uniform1f(u.tol,TOL);gl.uniform1f(u.cool,COOL);gl.uniform1f(u.spr,(+ui.spread.value)*Math.PI/180);
   gl.uniform1f(u.seed,(Q.seed=(Q.seed+1)%997));
   gl.uniform1f(u.spawnOK,!shrinking&&n0<lim?1:0);
-  gl.uniform1f(u.killP,shrinking&&n0>1?0.5:0);
+  // al dividirse: ½ por cruce, pero sin quitar más de las que faltan para llegar al piso
+  const piso=dm===2?Math.max(1,capN>>1):1;
+  gl.uniform1f(u.killP,shrinking&&n0>piso?Math.min(0.5,(n0-piso)/Math.max(1,Q.lastCross||1)):0);
   gl.uniform1f(u.deflect,!unl&&dm===3&&n0>=lim?1:0);
   fsq(U);
   // 2) pirámide de sumas: cada nivel lee solo el nivel anterior (sin bucle de lectura y escritura)
@@ -595,7 +543,7 @@ function gpuStep(ds){
   const ns=Math.min(16,Q.w,n0);
   if(ns){gl.bindFramebuffer(gl.FRAMEBUFFER,Q.f1);gl.readBuffer(gl.COLOR_ATTACHMENT3);gl.readPixels(0,0,ns,1,gl.RGBA,gl.FLOAT,Q.smp)}
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,fw,fh);gl.activeTexture(gl.TEXTURE0);
-  const np=Math.round(Q.px[0]),nc=Math.round(Q.px[1]),cross=Math.round(Q.px[2]);
+  const np=Math.round(Q.px[0]),nc=Math.round(Q.px[1]),cross=Math.round(Q.px[2]);Q.lastCross=cross;
   const nn=Math.min(lim,np+nc,nmax);
   hits+=cross;evPan+=Q.px[3];evPanN+=cross;
   if(shrinking)evDiv+=Math.max(0,n0-nn);else evDup+=Math.max(0,nn-n0);
@@ -657,7 +605,7 @@ const roPanel=new ResizeObserver(()=>{geom();clearTrails()});roPanel.observe($('
 roPanel.observe(document.querySelector('header'));
 
 function reset(){
-  shape();N=0;hits=0;shrinking=false;pulses=[];flashes=[];hist=[];perfCap=Infinity;
+  shape();N=0;pob.reset();hits=0;shrinking=false;pulses=[];flashes=[];hist=[];perfCap=Infinity;
   const F=FOC[0],ang=-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5);
   useGPU=gpuOK&&$('gpu').checked;
   if(useGPU&&!gpuReset(F,ang)){useGPU=false;$('gpu').checked=false;$('gpu').disabled=true}   // sin memoria: CPU
@@ -698,6 +646,8 @@ function bloom(){
   gl.viewport(0,0,fw,fh);
 }
 function upload(){
+  if(!VP||VP.length<pob.cap*3){VP=new Float32Array(pob.cap*3);VL=new Float32Array(pob.cap*6)}
+  const{X,Y,PX,PY,G}=pob;
   for(let i=0,j=0,l=0;i<N;i++,j+=3,l+=6){
     const g=G[i];
     VP[j]=X[i];VP[j+1]=Y[i];VP[j+2]=g;
@@ -753,6 +703,7 @@ function render2d(dt,moved){
   c2.fillStyle=`rgba(4,6,13,${1-Math.pow(0.03,dt*60/(+ui.trail.value))})`;c2.fillRect(0,0,W,H);
   c2.globalCompositeOperation='lighter';c2.lineCap='round';
   c2.globalAlpha=Math.min(1,14/Math.sqrt(N));c2.lineWidth=N>500?1.5:3;
+  const{X,Y,PX,PY,G}=pob;
   for(let h=0;h<10;h++){                 // un solo trazo por color
     c2.beginPath();
     for(let i=0;i<N;i++)if(G[i]%10===h){c2.moveTo(cx+PX[i]*S,cy+PY[i]*S);c2.lineTo(cx+X[i]*S,cy+Y[i]*S)}
@@ -938,7 +889,7 @@ function stats(){
   $('hits').textContent=hits.toLocaleString('es');
   const fps=frames/acc,unl=$('inf').checked;
   // tope automático: si el equipo no da más de ~28 fps, deja de crecer y recorta un poco
-  if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(!useGPU&&N>perfCap){N=perfCap;dirty=true}}
+  if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(!useGPU&&N>perfCap){N=pob.N=perfCap;dirty=true}}
   $('phase').textContent=shrinking?'dividiéndose entre dos':unl?(N>=HARD?'tope de memoria alcanzado':N>=perfCap?'tope de tu equipo alcanzado':'creciendo sin límite'):N>=limit()&&$('dm').value==='3'?'en el límite: se desvían':'creciendo';
   if(c2)$('phase').textContent+=' · modo básico';
   $('fps').textContent=Math.round(fps);frames=0;acc=0;

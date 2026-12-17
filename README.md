@@ -1,65 +1,73 @@
 # Luz en la elipse
 
-Simulación animada en el navegador: una bolita de luz con estela sale de un foco de una elipse,
-rebota en ella y pasa por el otro foco (propiedad reflectora de la elipse). Cada vez que una
-bolita cruza un foco, se duplica.
+[![Pruebas de la física](https://github.com/isaac120/luz-en-la-elipse/actions/workflows/pruebas.yml/badge.svg)](https://github.com/isaac120/luz-en-la-elipse/actions/workflows/pruebas.yml)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-yellow.svg)](LICENSE)
 
-## Cómo usarlo
+Bolitas de luz que rebotan en una elipse y se **duplican cada vez que pasan por un foco**.
+Como todo rayo que sale de un foco de una elipse rebota y pasa por el otro, la población crece
+sin parar… hasta millones, calculadas en la tarjeta gráfica.
 
-Abre `index.html` en cualquier navegador moderno (necesita WebGL). No hay que instalar nada.
+**▶ Pruébalo: <https://isaac120.github.io/luz-en-la-elipse/>**
 
-## Funciones
+![Animación: una bolita sale del foco F₁, rebota y se va duplicando](img/demo.gif)
 
-- **Límite** (potencias de 2): al alcanzarlo, las bolitas se dividen entre dos en cada paso por un
-  foco hasta quedar una, y el ciclo vuelve a empezar.
-- **Sin límite**: crecen hasta que el equipo deja de ir fluido (tope automático cuando baja de ~28 fps)
-  o hasta el tope de memoria de 2 097 152 bolitas.
-- **Sonido** (Web Audio): campana al duplicarse, nota descendente al dividirse y un zumbido de fondo
-  que se abre con el número de bolitas.
-  - En estéreo: lo que pasa por F₁ suena a la izquierda y lo de F₂ a la derecha.
-  - Escalas: pentatónica, mayor, menor o japonesa (hirajōshi).
-  - Opción de notas también en cada rebote, con el tono según el lugar del borde.
-  - Volumen aparte para el zumbido de fondo.
-- Controles de velocidad, excentricidad, dispersión, estela y volumen.
-- Clic sobre la elipse para lanzar una bolita nueva desde el foco más cercano. Barra espaciadora para pausar.
-- **Arrastrar los focos** de la elipse para cambiar su forma en vivo.
-- **Figuras**: elipse, círculo (los focos se juntan en el centro) y dos parábolas que comparten el foco
-  (el rayo sale paralelo al eje y la otra parábola lo devuelve al foco).
-- **Modo explicación**: un rayo guía muestra la normal, la tangente, los ángulos iguales θ y, en la
-  elipse, que PF₁ + PF₂ = 2a.
-- **Al llegar al límite**: dividirse hasta quedar 1, oscilar entre la mitad y el límite, o mantenerse
-  en el límite desviándose.
-- **Escenas** listas y **Copiar enlace**: la configuración va en la dirección
+## Qué se puede hacer
+
+- **Figuras**: elipse (arrastra un foco para cambiar su forma), círculo (los focos se juntan en el
+  centro) y dos parábolas con el foco en común (el rayo sale paralelo al eje y vuelve al foco).
+- **Límite** en potencias de 2. Al alcanzarlo, a elegir:
+  dividirse entre dos hasta quedar 1, oscilar entre la mitad y el límite, o mantenerse desviándose.
+- **Sin límite**: crece hasta que tu equipo deja de ir fluido (~28 fps) o hasta 2 097 152 bolitas.
+- **Modo explicación**: un rayo guía muestra la normal, la tangente, los ángulos iguales θ y que
+  PF₁ + PF₂ = 2a.
+- **Sonido** (Web Audio): campana al duplicarse, nota que baja al dividirse y un zumbido de fondo;
+  en estéreo (F₁ a la izquierda, F₂ a la derecha), con escalas pentatónica, mayor, menor o japonesa,
+  y notas opcionales en cada rebote.
+- **Resplandor**, **destellos** en los rebotes, **gráfica en vivo** (escala logarítmica) y
+  **colores**: arcoíris, fuego, hielo o uno solo.
+- **Escenas** listas y **Copiar enlace**: toda la configuración viaja en la dirección
   (por ejemplo `#fe-e75-v60-d25-t45-l8-m1-u0-x0-c0`).
-- **Resplandor** (bloom en WebGL), **destellos** donde rebotan las bolitas y una **gráfica en vivo**
-  del número de bolitas en escala logarítmica.
-- **Colores**: arcoíris por generación, fuego, hielo o un solo color.
-- **Pantalla completa** con el botón o la tecla F (si el navegador lo permite).
+- Clic para lanzar otra bolita, barra espaciadora para pausar, tecla F para pantalla completa.
 
-## Rendimiento
+## Cómo está hecho
 
-### Física en la GPU (WebGL2, activada por defecto)
+```
+index.html          la página: interfaz, dibujo con WebGL, física en la GPU (GLSL) y sonido
+js/fisica.js        la física: figura, rebotes, cruces de foco y población (CPU y pruebas)
+tests/              pruebas de la física (node --test)
+img/                GIF y vista previa
+```
 
-Las bolitas viven juntas en los casilleros 0…N−1 de unas texturas de punto flotante. Cada cuadro:
+### Física en la GPU (WebGL2)
 
-1. Un shader mueve cada bolita (rebotes exactos contra la figura, cruce de focos) y marca si sigue
-   viva y si tuvo hija.
+Las bolitas viven juntas en los casilleros 0…N−1 de unas texturas de punto flotante. En cada cuadro:
+
+1. Un shader mueve cada bolita (rebotes exactos, cruces de foco) y marca si sigue viva y si tuvo hija.
 2. Una pirámide de sumas (mipmaps) cuenta vivas e hijas.
-3. Cada casillero nuevo baja por la pirámide para saber qué bolita le toca: primero todas las madres,
+3. Cada casillero nuevo baja por la pirámide para saber qué bolita le toca: primero las madres,
    después las hijas (*histopyramid*). Si nadie murió, las madres se copian directo.
 4. El procesador solo lee 1 píxel con los totales.
 
-El dibujo lee las texturas directamente. Con más de 150 000 bolitas, cada cuadro dibuja la estela de
-una parte de ellas (rotando cuál) con el brillo compensado.
+El dibujo lee las texturas directamente; con más de 150 000 bolitas cada cuadro dibuja la estela de
+una parte (rotando cuál) con el brillo compensado.
 
-En una laptop con gráficos Intel Iris Xe: 1 048 576 bolitas a ~42 fps; el modo sin límite llega al
-tope de 2 097 152 a ~30 fps (en la CPU el tope automático quedaba cerca de 96 000).
+En una laptop con gráficos Intel Iris Xe: **1 048 576 bolitas a ~42 fps** y el tope de 2 097 152 a
+~30 fps. Sin WebGL2 (o con la casilla «Física en la GPU» apagada) la física corre en la CPU con
+`js/fisica.js`; sin WebGL hay un modo básico en canvas 2D.
 
-### Respaldo y otros detalles
+## Pruebas
 
-- Sin WebGL2 (o con la casilla «Física en la GPU» apagada) la física corre en la CPU con arreglos tipados.
-- Las estelas son una capa que se desvanece (16 bits por canal si se puede), con un ajuste de tono que
-  conserva los colores aunque haya muchísimas bolitas.
-- En pausa no se redibuja nada.
-- Sin WebGL usa un modo básico en canvas 2D con un tope de 4 096 bolitas.
-- En pantallas angostas los ajustes se pliegan bajo el botón «Ajustes».
+Requieren Node 22 o más nuevo, sin dependencias:
+
+```
+npm test
+```
+
+Comprueban la propiedad de la elipse (todo rayo de F₁ pasa por F₂, y PF₁ + PF₂ = 2a) para varias
+excentricidades, el círculo y las parábolas, que las bolitas nunca salen de la figura, que cada
+paso por un foco duplica (bolitas = pasos + 1) y los tres modos del límite. Corren solas en cada
+cambio con GitHub Actions.
+
+## Licencia
+
+[MIT](LICENSE)

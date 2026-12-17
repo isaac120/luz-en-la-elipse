@@ -1,0 +1,10 @@
+{
+  "name": "luz-en-la-elipse",
+  "version": "1.0.0",
+  "description": "Bolitas de luz que rebotan en una elipse y se duplican al pasar por los focos",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.js\""
+  }
+}
