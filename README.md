@@ -16,6 +16,10 @@ Abre `index.html` en cualquier navegador moderno (necesita WebGL). No hay que in
   o hasta el tope de memoria de 2 097 152 bolitas.
 - **Sonido** (Web Audio): campana al duplicarse, nota descendente al dividirse y un zumbido de fondo
   que se abre con el número de bolitas.
+  - En estéreo: lo que pasa por F₁ suena a la izquierda y lo de F₂ a la derecha.
+  - Escalas: pentatónica, mayor, menor o japonesa (hirajōshi).
+  - Opción de notas también en cada rebote, con el tono según el lugar del borde.
+  - Volumen aparte para el zumbido de fondo.
 - Controles de velocidad, excentricidad, dispersión, estela y volumen.
 - Clic sobre la elipse para lanzar una bolita nueva desde el foco más cercano. Barra espaciadora para pausar.
 - **Arrastrar los focos** de la elipse para cambiar su forma en vivo.

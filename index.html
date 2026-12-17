@@ -103,6 +103,17 @@ form.hide ~ #toggle{display:block}
     <option value="3">Un solo color</option>
   </select></label>
   <label for="vol"><span>Volumen <output id="volO"></output></span><input type="range" id="vol" min="0" max="100" step="1" value="60"></label>
+  <label for="dvol"><span>Zumbido de fondo <output id="dvolO"></output></span><input type="range" id="dvol" min="0" max="100" step="1" value="50"></label>
+  <label for="scl"><span>Escala</span><select id="scl">
+    <option value="0">Pentatónica</option>
+    <option value="1">Mayor</option>
+    <option value="2">Menor</option>
+    <option value="3">Japonesa</option>
+  </select></label>
+  <label for="tono"><span>Notas</span><select id="tono">
+    <option value="gen">Al pasar por un foco</option>
+    <option value="pos">También en cada rebote (tono según el lugar)</option>
+  </select></label>
   <label for="speed"><span>Velocidad <output id="speedO"></output></span><input type="range" id="speed" min="0.1" max="2" step="0.05" value="0.6"></label>
   <label for="ecc"><span>Excentricidad <output id="eccO"></output></span><input type="range" id="ecc" min="0.2" max="0.95" step="0.01" value="0.75"></label>
   <label for="spread"><span>Dispersión <output id="spreadO"></output></span><input type="range" id="spread" min="2" max="90" step="1" value="25"></label>
@@ -122,8 +133,8 @@ form.hide ~ #toggle{display:block}
 <script>
 {
 const $=id=>document.getElementById(id);
-const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:$('lim'),vol:$('vol')};
-const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%'};
+const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:$('lim'),vol:$('vol'),dvol:$('dvol')};
+const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%',dvol:v=>v+'%'};
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
 const TOL=0.004,COOL=0.03,P=0.5;   // P: distancia focal de las parábolas
@@ -181,6 +192,7 @@ function normalAt(x,y){
 
 function step(ds){
   fBudget=$('flash').checked&&flashes.length<90?6:0;fProb=Math.min(1,10/Math.max(1,N));
+  const sPos=sound&&$('tono').value==='pos';   // notas por rebote: guardar dónde rebotan
   const n0=N,lim=limit(),unl=$('inf').checked,dm=+$('dm').value,spr=(+ui.spread.value)*Math.PI/180,nf=FOC.length;
   for(let i=n0-1;i>=0;i--){
     let x=X[i],y=Y[i],dx=DX[i],dy=DY[i],co=CO[i],g=G[i],rem=ds,dead=false,guard=0;
@@ -194,7 +206,7 @@ function step(ds){
         if(t>=t0&&t<=seg&&Math.abs((fx-x)*dy-(fy-y)*dx)<TOL&&(tf<0||t<tf)){tf=t;fxh=fx;fyh=fy}
       }
       if(tf>=0){
-        x=fxh;y=fyh;rem-=tf;co=COOL;g++;hits++;pulse(fxh,fyh);
+        x=fxh;y=fyh;rem-=tf;co=COOL;g++;hits++;pulse(fxh,fyh);evPan+=fxh;evPanN++;
         if(!shrinking&&N>=lim&&!unl&&dm!==3){shrinking=true;par=0}
         if(shrinking){
           par^=1;
@@ -213,6 +225,7 @@ function step(ds){
         normalAt(x,y);
         const d=dx*NX+dy*NY;dx-=2*d*NX;dy-=2*d*NY;
         if(fBudget>0&&Math.random()<fProb){flashes.push({x,y,g,t:0});fBudget--}
+        if(sPos){evB++;evBA=Math.atan2(y/b,x);evBX=x}
         x-=NX*1e-7;y-=NY*1e-7;
       }
     }
@@ -576,9 +589,17 @@ function graph(){
 }
 
 // ---------- sonido (Web Audio) ----------
-let AC=null,master,wet,dfilt,sound=false,lastNote=0,evDup=0,evDiv=0,evG=0;
-const SCALE=[0,2,4,7,9,12,14,16,19,21];          // pentatónica: siempre suena armónico
+let AC=null,master,wet,dfilt,dgain,sound=false,lastNote=0,lastB=0,evDup=0,evDiv=0,evG=0,evPan=0,evPanN=0,evB=0,evBA=0,evBX=0;
+// escalas (semitonos desde la nota base, dos octavas): todas suenan bien juntas
+const SCALES=[
+  [0,2,4,7,9,12,14,16,19,21],     // pentatónica
+  [0,2,4,5,7,9,11,12,14,16],      // mayor
+  [0,2,3,5,7,8,10,12,14,15],      // menor
+  [0,2,3,7,8,12,14,15,19,20]      // japonesa (hirajōshi)
+];
+const SCALE=()=>SCALES[+$('scl').value]||SCALES[0];
 const vol=()=>((+ui.vol.value)/100)**2*0.9;
+const dvol=()=>0.09*(+ui.dvol.value)/100;
 function audioInit(){
   AC=new(window.AudioContext||window.webkitAudioContext)();
   master=AC.createGain();master.gain.value=vol();master.connect(AC.destination);
@@ -589,29 +610,42 @@ function audioInit(){
   wet.connect(dl);dl.connect(lp);lp.connect(fb);fb.connect(dl);lp.connect(master);
   // zumbido de fondo: se abre más cuantas más bolitas hay
   dfilt=AC.createBiquadFilter();dfilt.type='lowpass';dfilt.frequency.value=180;dfilt.Q.value=5;
-  const dg=AC.createGain();dg.gain.value=0.045;dfilt.connect(dg);dg.connect(master);
+  dgain=AC.createGain();dgain.gain.value=dvol();dfilt.connect(dgain);dgain.connect(master);
   for(const f of[55,55.35,82.6]){const os=AC.createOscillator();os.type='sawtooth';os.frequency.value=f;os.connect(dfilt);os.start()}
 }
-function note(freq,dur,div,amp){
+// kind: 'dup' campana · 'div' nota que baja · 'reb' pulsación corta. pan: −1 izquierda … 1 derecha
+function note(freq,dur,kind,amp,pan=0){
   const t=AC.currentTime,g=AC.createGain();
-  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(amp,t+0.008);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
-  g.connect(master);g.connect(wet);
-  (div?[['triangle',1,1]]:[['sine',1,1],['triangle',2,0.25],['sine',3.01,0.08]]).forEach(([ty,m,lv])=>{
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(amp,t+0.006);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  let out=g;
+  if(AC.createStereoPanner){const p=AC.createStereoPanner();p.pan.value=Math.max(-1,Math.min(1,pan));g.connect(p);out=p}
+  out.connect(master);out.connect(wet);
+  const parts=kind==='div'?[['triangle',1,1]]:kind==='reb'?[['triangle',1,1],['sine',2,0.15]]:[['sine',1,1],['triangle',2,0.25],['sine',3.01,0.08]];
+  parts.forEach(([ty,m,lv])=>{
     const os=AC.createOscillator(),og=AC.createGain();os.type=ty;os.frequency.setValueAtTime(freq*m,t);
-    if(div)os.frequency.exponentialRampToValueAtTime(freq*m*0.5,t+dur);
+    if(kind==='div')os.frequency.exponentialRampToValueAtTime(freq*m*0.5,t+dur);
     og.gain.value=lv;os.connect(og);og.connect(g);os.start(t);os.stop(t+dur+0.05);
   });
 }
 function sounds(){
-  if(!sound||!AC||!running){evDup=evDiv=0;return}
-  const now=AC.currentTime;
+  if(!sound||!AC||!running){evDup=evDiv=evB=evPan=evPanN=0;return}
+  const now=AC.currentTime,sc=SCALE();
   dfilt.frequency.setTargetAtTime(160+240*Math.log2(N+1),now,0.4);
+  // notas de los focos: F₁ suena a la izquierda y F₂ a la derecha
   const tot=evDup+evDiv;
-  if(!tot||now-lastNote<0.07)return;            // como máximo ~14 notas por segundo
-  lastNote=now;
-  const f=440*2**(SCALE[evG%10]/12),amp=0.22/Math.sqrt(1+Math.log2(tot));
-  if(evDiv>evDup)note(f*0.5,0.7,true,amp);else note(f,1.5,false,amp);
-  evDup=evDiv=0;
+  if(tot&&now-lastNote>=0.07){                  // como máximo ~14 notas por segundo
+    lastNote=now;
+    const f=440*2**(sc[evG%10]/12),amp=0.22/Math.sqrt(1+Math.log2(tot)),pan=evPanN?0.85*evPan/evPanN:0;
+    if(evDiv>evDup)note(f*0.5,0.7,'div',amp,pan);else note(f,1.5,'dup',amp,pan);
+    evDup=evDiv=evPan=evPanN=0;
+  }
+  // notas de los rebotes: el tono depende del lugar del borde (vuelta completa = 10 notas)
+  if(evB&&now-lastB>=0.09){
+    lastB=now;
+    const deg=Math.floor((evBA+Math.PI)/(2*Math.PI)*10)%10,f=262*2**(sc[deg]/12);
+    note(f,0.35,'reb',0.12/Math.sqrt(1+Math.log2(evB)),evBX*0.9);
+    evB=0;
+  }
 }
 
 // ---------- bucle ----------
@@ -737,6 +771,7 @@ document.addEventListener('visibilitychange',()=>{
 });
 addEventListener('hashchange',()=>applyCode(location.hash.slice(1)));
 ui.vol.addEventListener('input',()=>{if(AC)master.gain.setTargetAtTime(vol(),AC.currentTime,0.05)});
+ui.dvol.addEventListener('input',()=>{if(AC)dgain.gain.setTargetAtTime(dvol(),AC.currentTime,0.05)});
 $('reset').addEventListener('click',reset);
 $('hide').addEventListener('click',()=>{$('f').classList.add('hide');geom();clearTrails()});
 $('toggle').addEventListener('click',()=>{$('f').classList.remove('hide');geom();clearTrails()});
@@ -749,7 +784,7 @@ ov.addEventListener('click',e=>{
   let F=FOC[0];for(const G2 of FOC)if(Math.hypot(x-G2[0],y-G2[1])<Math.hypot(x-F[0],y-F[1]))F=G2;
   if(Math.hypot(x-F[0],y-F[1])<1e-3||N>=HARD)return;
   add(F[0],F[1],Math.atan2(y-F[1],x-F[0]),0);pulse(F[0],F[1]);
-  if(sound&&AC&&running)note(880,1.2,false,0.18);
+  if(sound&&AC&&running)note(880,1.2,'dup',0.18,F[0]*0.85);
 });
 
 setPal();syncUI();resize();
