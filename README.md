@@ -26,7 +26,11 @@ Abre `index.html` en cualquier navegador moderno (necesita WebGL). No hay que in
 - **Al llegar al límite**: dividirse hasta quedar 1, oscilar entre la mitad y el límite, o mantenerse
   en el límite desviándose.
 - **Escenas** listas y **Copiar enlace**: la configuración va en la dirección
-  (por ejemplo `#fe-e75-v60-d25-t45-l8-m1-u0-x0`).
+  (por ejemplo `#fe-e75-v60-d25-t45-l8-m1-u0-x0-c0`).
+- **Resplandor** (bloom en WebGL), **destellos** donde rebotan las bolitas y una **gráfica en vivo**
+  del número de bolitas en escala logarítmica.
+- **Colores**: arcoíris por generación, fuego, hielo o un solo color.
+- **Pantalla completa** con el botón o la tecla F (si el navegador lo permite).
 
 ## Rendimiento
 
