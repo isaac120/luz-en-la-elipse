@@ -34,6 +34,17 @@ button.main{background:var(--acc);color:#1b1400;border-color:transparent;font-we
 button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #toggle{position:fixed;right:14px;bottom:14px;display:none}
 form.hide ~ #toggle{display:block}
+.sl{display:contents}
+#more{display:none}
+@media(max-width:700px){
+  header p{display:none}
+  form{gap:8px 14px;padding:8px 10px;bottom:10px;width:calc(100% - 16px)}
+  .btns{flex-wrap:wrap;width:100%}
+  .btns button{flex:1 1 auto;padding:0 10px;font-size:14px}
+  #more{display:block}
+  form:not(.open) .sl{display:none}
+  label{flex-basis:40%}
+}
 #nogl{position:fixed;inset:40% 16px auto;text-align:center;display:none}
 </style>
 </head>
@@ -53,8 +64,10 @@ form.hide ~ #toggle{display:block}
     <button type="button" class="main" id="play">Pausa</button>
     <button type="button" id="reset">Reiniciar</button>
     <button type="button" id="snd" aria-pressed="false">Sonido: no</button>
+    <button type="button" id="more" aria-expanded="false" aria-controls="sl">Ajustes</button>
     <button type="button" id="hide" aria-label="Ocultar controles">Ocultar</button>
   </div>
+  <div class="sl" id="sl">
   <label for="vol"><span>Volumen <output id="volO"></output></span><input type="range" id="vol" min="0" max="100" step="1" value="60"></label>
   <label for="speed"><span>Velocidad <output id="speedO"></output></span><input type="range" id="speed" min="0.1" max="2" step="0.05" value="0.6"></label>
   <label for="ecc"><span>Excentricidad <output id="eccO"></output></span><input type="range" id="ecc" min="0.2" max="0.95" step="0.01" value="0.75"></label>
@@ -62,6 +75,7 @@ form.hide ~ #toggle{display:block}
   <label for="trail"><span>Estela <output id="trailO"></output></span><input type="range" id="trail" min="5" max="120" step="1" value="45"></label>
   <label for="lim"><span>Límite <output id="limO"></output></span><input type="range" id="lim" min="1" max="20" step="1" value="8"></label>
   <label class="chk" for="inf"><input type="checkbox" id="inf"> Sin límite</label>
+  </div>
 </form>
 <button type="button" id="toggle">Controles</button>
 
@@ -71,11 +85,11 @@ const $=id=>document.getElementById(id);
 const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:$('lim'),vol:$('vol')};
 const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%'};
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
-const HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
+let HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
 const TOL=0.004,COOL=0.03;
 
 // ---------- simulación: arreglos tipados (sin objetos por bolita) ----------
-let cap=0,N=0,PX,PY,X,Y,DX,DY,CO,G,VP,VL;
+let dirty=true,cap=0,N=0,PX,PY,X,Y,DX,DY,CO,G,VP,VL;
 function grow(need){
   if(need<=cap)return;
   let nc=Math.max(1024,cap);while(nc<need)nc*=2;nc=Math.min(nc,HARD);
@@ -86,16 +100,18 @@ function grow(need){
 }
 function add(x,y,ang,g){
   if(N>=HARD)return;grow(N+1);
-  X[N]=PX[N]=x;Y[N]=PY[N]=y;DX[N]=Math.cos(ang);DY[N]=Math.sin(ang);CO[N]=COOL;G[N]=g;N++;
+  X[N]=PX[N]=x;Y[N]=PY[N]=y;DX[N]=Math.cos(ang);DY[N]=Math.sin(ang);CO[N]=COOL;G[N]=g;N++;dirty=true;
 }
 
 let a=1,b=1,c=0,ia2=1,ib2=1,hits=0,shrinking=false,par=0,pulses=[],running=!reduce;
-function limit(){return $('inf').checked?HARD:2**(+ui.lim.value)}
+// sin límite: el tope es la memoria (HARD) o lo que aguante el equipo (perfCap, se ajusta solo)
+let perfCap=Infinity;
+function limit(){return $('inf').checked?Math.min(HARD,perfCap):2**(+ui.lim.value)}
 function shape(){const e=+ui.ecc.value;c=e;b=Math.sqrt(1-e*e);ia2=1;ib2=1/(b*b)}
 function pulse(x){if(pulses.length<40)pulses.push({x,t:0})}
 
 function step(ds){
-  const n0=N,lim=limit(),spr=(+ui.spread.value)*Math.PI/180;
+  const n0=N,lim=limit(),unl=$('inf').checked,spr=(+ui.spread.value)*Math.PI/180;
   for(let i=n0-1;i>=0;i--){
     let x=X[i],y=Y[i],dx=DX[i],dy=DY[i],co=CO[i],g=G[i],rem=ds,dead=false,guard=0;
     PX[i]=x;PY[i]=y;
@@ -112,7 +128,7 @@ function step(ds){
       }
       if(tf>=0){
         x=fxh;y=0;rem-=tf;co=COOL;g++;hits++;pulse(fxh);
-        if(!shrinking&&N>=lim&&lim<HARD){shrinking=true;par=0}
+        if(!shrinking&&N>=lim&&!unl){shrinking=true;par=0}
         if(shrinking){
           par^=1;
           if(par&&N>1){dead=true;evDiv++;evG=g;break}   // se divide entre dos: una de cada dos desaparece
@@ -139,8 +155,23 @@ function step(ds){
 
 // ---------- WebGL ----------
 const cv=$('gl'),ov=$('ov'),o=ov.getContext('2d');
-const gl=cv.getContext('webgl',{antialias:false,alpha:false,premultipliedAlpha:false,preserveDrawingBuffer:false});
-if(!gl){$('nogl').style.display='block'}
+// #modo-2d en la dirección fuerza el plan B (sirve para probarlo)
+const GLO={antialias:false,alpha:false,premultipliedAlpha:false,preserveDrawingBuffer:false};
+const gl=location.hash==='#modo-2d'?null:(cv.getContext('webgl2',GLO)||cv.getContext('webgl',GLO));
+const c2=gl?null:cv.getContext('2d');
+if(!gl){HARD=1<<12;ui.lim.max=12;if(+ui.lim.value>12)ui.lim.value=12}   // plan B: canvas 2D con límite bajo
+if(!gl&&!c2)$('nogl').style.display='block';
+// formato de la capa de estelas: 16 bits por canal si se puede (estelas suaves, sin rastro gris)
+let TF=null;
+function texFormat(){
+  if(typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext){
+    if(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float'))return{i:gl.RGBA16F,t:gl.HALF_FLOAT,hdr:true};
+  }else{
+    const h=gl.getExtension('OES_texture_half_float');
+    if(h&&gl.getExtension('EXT_color_buffer_half_float'))return{i:gl.RGBA,t:h.HALF_FLOAT_OES,hdr:true};
+  }
+  return{i:gl.RGBA,t:gl.UNSIGNED_BYTE,hdr:false};
+}
 const VS=`attribute vec2 p;attribute float g;uniform vec2 c,res;uniform float s,ps;varying float vg;
 void main(){vec2 q=c+p*s;gl_Position=vec4(q.x/res.x*2.-1.,1.-q.y/res.y*2.,0,1);gl_PointSize=ps;vg=g;}`;
 const HUE=`vec3 hc(float g){float h=fract((42.+mod(g,10.)*36.)/360.);return clamp(abs(mod(h*6.+vec3(0.,4.,2.),6.)-3.)-1.,0.,1.);}`;
@@ -150,8 +181,11 @@ const FP=`precision mediump float;varying float vg;uniform float k;${HUE}
 void main(){vec2 d=gl_PointCoord-.5;float r=dot(d,d)*4.;if(r>1.)discard;
 vec3 col=hc(vg)*exp(-r*4.)*.8+vec3(exp(-r*22.));gl_FragColor=vec4(col*k,1.);}`;
 const VQ=`attribute vec2 p;varying vec2 uv;void main(){uv=p*.5+.5;gl_Position=vec4(p,0,1);}`;
-const FQ=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform float f,sub;
-void main(){gl_FragColor=vec4(max(texture2D(t,uv).rgb*f-sub,0.),1.);}`;
+// f/sub: apagado de la estela. ex>0: ajuste de tono que conserva el color (la luz intensa no se vuelve blanca)
+const FQ=`precision mediump float;varying vec2 uv;uniform sampler2D t;uniform float f,sub,ex;
+void main(){vec3 c=max(texture2D(t,uv).rgb*f-sub,0.);
+if(ex>0.){float L=max(max(c.r,c.g),c.b);c*=(1.-exp(-L*ex))/max(L,1e-4);}
+gl_FragColor=vec4(c,1.);}`;
 function prog(v,f){
   const p=gl.createProgram();
   for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);gl.attachShader(p,sh)}
@@ -165,24 +199,31 @@ if(gl){
   PL=prog(VS,FL);PP=prog(VS,FP);PQ=prog(VQ,FQ);
   bufP=gl.createBuffer();bufL=gl.createBuffer();bufQ=gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER,bufQ);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  TF=texFormat();
 }
 function targets(){
   for(let i=0;i<2;i++){
     if(tex[i])gl.deleteTexture(tex[i]);if(fbo[i])gl.deleteFramebuffer(fbo[i]);
     tex[i]=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex[i]);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,fw,fh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texImage2D(gl.TEXTURE_2D,0,TF.i,fw,fh,0,gl.RGBA,TF.t,null);
     for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
     fbo[i]=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fbo[i]);
     gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex[i],0);
+    if(TF.hdr&&gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){   // sin 16 bits: volver a 8
+      TF={i:gl.RGBA,t:gl.UNSIGNED_BYTE,hdr:false};gl.bindFramebuffer(gl.FRAMEBUFFER,null);return targets();
+    }
     gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 }
-function clearTrails(){if(!gl)return;for(const f of fbo){gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+function clearTrails(){
+  if(c2){c2.globalCompositeOperation='source-over';c2.fillStyle='#04060d';c2.fillRect(0,0,W,H);return}
+  if(!gl)return;for(const f of fbo){gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
 
 // ---------- tamaño y escala ----------
 let W=0,H=0,dpr=1,S=1,cx=0,cy=0;
 function geom(){
+  dirty=true;   // cambió la escala: hay que redibujar aunque esté en pausa
   shape();
   const f=$('f'),top=document.querySelector('header').getBoundingClientRect().bottom+12;
   const bot=f.classList.contains('hide')?H-12:f.getBoundingClientRect().top-12;
@@ -193,12 +234,14 @@ function resize(){
   dpr=Math.min(devicePixelRatio||1,1.5);W=innerWidth;H=innerHeight;
   ov.width=W*dpr;ov.height=H*dpr;o.setTransform(dpr,0,0,dpr,0,0);
   if(gl){cv.width=fw=Math.round(W*dpr);cv.height=fh=Math.round(H*dpr);targets()}
+  if(c2){cv.width=W*dpr;cv.height=H*dpr;c2.setTransform(dpr,0,0,dpr,0,0);clearTrails()}
   geom();
 }
 const ro=new ResizeObserver(resize);ro.observe(document.body);
+const roPanel=new ResizeObserver(()=>{geom();clearTrails()});roPanel.observe($('f'));   // el panel cambia de alto (celular)
 
 function reset(){
-  shape();N=0;hits=0;shrinking=false;pulses=[];
+  shape();N=0;hits=0;shrinking=false;pulses=[];perfCap=Infinity;
   add(-c,0,-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5),0);
   pulse(-c);clearTrails();
 }
@@ -212,11 +255,11 @@ function useScene(P,k,ps){
   gl.useProgram(P.p);gl.uniform2f(P.u.c,cx*dpr,cy*dpr);gl.uniform2f(P.u.res,fw,fh);
   gl.uniform1f(P.u.s,S*dpr);gl.uniform1f(P.u.ps,ps);gl.uniform1f(P.u.k,k);
 }
-function quad(t,f,sub){
+function quad(t,f,sub,ex){
   gl.useProgram(PQ.p);gl.bindBuffer(gl.ARRAY_BUFFER,bufQ);
   gl.enableVertexAttribArray(PQ.ap);gl.vertexAttribPointer(PQ.ap,2,gl.FLOAT,false,0,0);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,t);
-  gl.uniform1i(PQ.u.t,0);gl.uniform1f(PQ.u.f,f);gl.uniform1f(PQ.u.sub,sub);
+  gl.uniform1i(PQ.u.t,0);gl.uniform1f(PQ.u.f,f);gl.uniform1f(PQ.u.sub,sub);gl.uniform1f(PQ.u.ex,ex);
   gl.drawArrays(gl.TRIANGLES,0,3);
 }
 function upload(){
@@ -228,26 +271,47 @@ function upload(){
   gl.bindBuffer(gl.ARRAY_BUFFER,bufP);gl.bufferData(gl.ARRAY_BUFFER,VP.subarray(0,N*3),gl.STREAM_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,bufL);gl.bufferData(gl.ARRAY_BUFFER,VL.subarray(0,N*6),gl.STREAM_DRAW);
 }
+// brillo automático: cada bolita aporta menos luz cuantas más hay, y el ajuste de tono conserva los colores
+const bright=()=>TF.hdr?Math.min(1,40/Math.sqrt(N)):Math.min(1,18/Math.sqrt(N));
 function render(dt,moved){
+  if(c2)return render2d(dt,moved);
   if(!gl)return;
-  upload();
-  const k=Math.min(1,18/Math.sqrt(N)),tiny=Math.max(2,Math.min(5,5*Math.sqrt(400/N)))*dpr;
+  if(!moved&&!dirty)return;      // en pausa y sin cambios: la imagen anterior se queda en pantalla
+  upload();dirty=false;
+  const many=N>50000;            // con tantas bolitas los destellos ya no se distinguen: se omiten
+  const k=bright(),tiny=(many?1:Math.max(2,Math.min(5,5*Math.sqrt(400/N))))*dpr;
   gl.viewport(0,0,fw,fh);
   if(moved){
     // la estela: la capa anterior se apaga un poco y encima se dibuja el tramo recorrido
     const nxt=1-cur;gl.bindFramebuffer(gl.FRAMEBUFFER,fbo[nxt]);gl.disable(gl.BLEND);
-    quad(tex[cur],Math.pow(0.03,dt*60/(+ui.trail.value)),2/255);
+    quad(tex[cur],Math.pow(0.03,dt*60/(+ui.trail.value)),TF.hdr?0.0006:2/255,0);
     gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
     useScene(PL,k,1);gl.bindBuffer(gl.ARRAY_BUFFER,bufL);attribs(PL);gl.drawArrays(gl.LINES,0,N*2);
     useScene(PP,k*0.7,tiny);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
     cur=nxt;
   }
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.disable(gl.BLEND);
-  quad(tex[cur],1,0);
+  quad(tex[cur],1,0,TF.hdr?1.5:0);
   // cabezas de luz
+  if(many)return;
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
   const big=Math.max(3,Math.min(36,36*Math.sqrt(60/N)))*dpr;
   useScene(PP,Math.min(1,26/Math.sqrt(N)),big);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+}
+// plan B sin WebGL: canvas 2D, la estela se apaga pintando encima un velo oscuro
+const HUES=Array.from({length:10},(_,i)=>`hsl(${42+i*36},100%,68%)`);
+function render2d(dt,moved){
+  if(!moved)return;
+  c2.globalCompositeOperation='source-over';
+  c2.fillStyle=`rgba(4,6,13,${1-Math.pow(0.03,dt*60/(+ui.trail.value))})`;c2.fillRect(0,0,W,H);
+  c2.globalCompositeOperation='lighter';c2.lineCap='round';
+  c2.globalAlpha=Math.min(1,14/Math.sqrt(N));c2.lineWidth=N>500?1.5:3;
+  for(let h=0;h<10;h++){                 // un solo trazo por color
+    c2.beginPath();
+    for(let i=0;i<N;i++)if(G[i]%10===h){c2.moveTo(cx+PX[i]*S,cy+PY[i]*S);c2.lineTo(cx+X[i]*S,cy+Y[i]*S)}
+    c2.strokeStyle=HUES[h];c2.stroke();
+  }
+  c2.globalAlpha=1;
 }
 function overlay(dt){
   o.clearRect(0,0,W,H);
@@ -313,21 +377,25 @@ let last=0,frames=0,acc=0;
 function stats(){
   $('count').textContent=N.toLocaleString('es');
   $('hits').textContent=hits.toLocaleString('es');
-  $('phase').textContent=shrinking?'dividiéndose entre dos':$('inf').checked?(N>=HARD?'tope de memoria alcanzado':'creciendo sin límite'):'creciendo';
-  $('fps').textContent=Math.round(frames/acc);frames=0;acc=0;
+  const fps=frames/acc,unl=$('inf').checked;
+  // tope automático: si el equipo no da más de ~28 fps, deja de crecer y recorta un poco
+  if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(N>perfCap){N=perfCap;dirty=true}}
+  $('phase').textContent=shrinking?'dividiéndose entre dos':unl?(N>=HARD?'tope de memoria alcanzado':N>=perfCap?'tope de tu equipo alcanzado':'creciendo sin límite'):'creciendo';
+  if(c2)$('phase').textContent+=' · modo básico';
+  $('fps').textContent=Math.round(fps);frames=0;acc=0;
 }
 function loop(t){
-  const dt=Math.min(0.05,(t-last)/1000||0);last=t;
+  const real=last?(t-last)/1000:0,dt=Math.min(0.05,real);last=t;
   if(running)step((+ui.speed.value)*dt*0.9);
   render(dt,running);overlay(running?dt:0);sounds();
-  frames++;acc+=dt;if(acc>0.4)stats();
+  frames++;acc+=real;if(acc>0.4)stats();   // fps reales (no los del paso de simulación, que se limita)
   requestAnimationFrame(loop);
 }
 
 // ---------- controles ----------
 for(const k in ui){const out=$(k+'O'),show=()=>out.textContent=fmt[k](ui[k].value);ui[k].addEventListener('input',show);show()}
 ui.ecc.addEventListener('input',()=>{geom();reset()});
-$('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;if($('inf').checked)shrinking=false});
+$('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;perfCap=Infinity;if($('inf').checked)shrinking=false});
 $('play').addEventListener('click',()=>{
   running=!running;$('play').textContent=running?'Pausa':'Seguir';
   if(AC&&sound)(running?AC.resume():AC.suspend()).catch(()=>{});
@@ -339,6 +407,14 @@ $('snd').addEventListener('click',async()=>{
     if(sound&&running)await AC.resume();else await AC.suspend();
   }catch(e){sound=false}
   $('snd').textContent=sound?'Sonido: sí':'Sonido: no';$('snd').setAttribute('aria-pressed',sound);
+});
+$('more').addEventListener('click',()=>{
+  const op=$('f').classList.toggle('open');$('more').setAttribute('aria-expanded',op);$('more').textContent=op?'Cerrar ajustes':'Ajustes';
+});
+// sonido en pausa mientras la pestaña no se ve
+document.addEventListener('visibilitychange',()=>{
+  if(!AC||!sound)return;
+  (document.hidden?AC.suspend():running?AC.resume():Promise.resolve()).catch(()=>{});
 });
 ui.vol.addEventListener('input',()=>{if(AC)master.gain.setTargetAtTime(vol(),AC.currentTime,0.05)});
 $('reset').addEventListener('click',reset);
