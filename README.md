@@ -18,6 +18,15 @@ Abre `index.html` en cualquier navegador moderno (necesita WebGL). No hay que in
   que se abre con el número de bolitas.
 - Controles de velocidad, excentricidad, dispersión, estela y volumen.
 - Clic sobre la elipse para lanzar una bolita nueva desde el foco más cercano. Barra espaciadora para pausar.
+- **Arrastrar los focos** de la elipse para cambiar su forma en vivo.
+- **Figuras**: elipse, círculo (los focos se juntan en el centro) y dos parábolas que comparten el foco
+  (el rayo sale paralelo al eje y la otra parábola lo devuelve al foco).
+- **Modo explicación**: un rayo guía muestra la normal, la tangente, los ángulos iguales θ y, en la
+  elipse, que PF₁ + PF₂ = 2a.
+- **Al llegar al límite**: dividirse hasta quedar 1, oscilar entre la mitad y el límite, o mantenerse
+  en el límite desviándose.
+- **Escenas** listas y **Copiar enlace**: la configuración va en la dirección
+  (por ejemplo `#fe-e75-v60-d25-t45-l8-m1-u0-x0`).
 
 ## Rendimiento
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Luz en la elipse</title>
-<meta name="claude:search" content="Simulación animada de una elipse con sus dos focos: una bolita de luz con estela sale de un foco, rebota en la elipse y pasa por el otro foco, y cada vez que cruza un foco se duplica. Al llegar a un límite las bolitas se dividen entre dos hasta quedar una, o en modo sin límite crecen hasta cientos de miles. Fondo nocturno con trazos luminosos de colores dibujados con WebGL, parecido a un billar elíptico o a un experimento de óptica.">
+<meta name="claude:search" content="Simulación animada de óptica: bolitas de luz con estela salen de un foco, rebotan en una elipse, un círculo o dos parábolas que comparten foco, y se duplican cada vez que cruzan un foco. Se pueden arrastrar los focos, ver un modo explicación con la normal y los ángulos iguales, elegir cómo se dividen al llegar al límite, cargar escenas y copiar un enlace con la configuración. Fondo nocturno con trazos luminosos de colores dibujados con WebGL, parecido a un billar elíptico.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -13,10 +13,13 @@
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Outfit,system-ui,sans-serif;overflow:hidden}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
-#ov{cursor:crosshair}
+#ov{cursor:crosshair;touch-action:none}
 header{position:fixed;top:14px;left:16px;right:16px;pointer-events:none;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 h1{margin:0;font-size:clamp(22px,4vw,34px);line-height:1.05;font-weight:600}
 header p{margin:4px 0 0;color:var(--dim);font-size:14px;max-width:48ch}
+#expl{margin-top:8px;max-width:46ch;background:rgba(12,16,30,.78);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:14px;line-height:1.45}
+#expl[hidden],#linkwrap[hidden]{display:none}
+#linkout{font:inherit;font-size:16px;min-height:40px;background:rgba(255,255,255,.06);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:0 8px;width:100%}
 #stats{text-align:right;font-size:14px;color:var(--dim)}
 #stats b{display:block;font-size:clamp(26px,5vw,40px);line-height:1;color:var(--acc);font-weight:600;font-variant-numeric:tabular-nums}
 #phase{color:var(--ink)}
@@ -26,19 +29,22 @@ label{display:grid;font-size:13px;color:var(--dim);flex:1 1 130px}
 label span{display:flex;justify-content:space-between;gap:6px}
 label output{color:var(--ink);font-variant-numeric:tabular-nums}
 input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+input[type=range]:disabled{opacity:.35}
+select{font:inherit;font-size:16px;min-height:40px;background:rgba(255,255,255,.06);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:0 8px;width:100%}
+option{background:#0c101e;color:var(--ink)}
 label.chk{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-height:44px;color:var(--ink);font-size:14px;cursor:pointer}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 .btns{display:flex;gap:8px;flex:0 0 auto}
 button{font:inherit;font-size:15px;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);cursor:pointer}
 button.main{background:var(--acc);color:#1b1400;border-color:transparent;font-weight:600}
-button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #toggle{position:fixed;right:14px;bottom:14px;display:none}
 form.hide ~ #toggle{display:block}
 .sl{display:contents}
 #more{display:none}
 @media(max-width:700px){
   header p{display:none}
-  form{gap:8px 14px;padding:8px 10px;bottom:10px;width:calc(100% - 16px)}
+  form{gap:8px 14px;padding:8px 10px;bottom:10px;width:calc(100% - 16px);max-height:70vh;overflow-y:auto}
   .btns{flex-wrap:wrap;width:100%}
   .btns button{flex:1 1 auto;padding:0 10px;font-size:14px}
   #more{display:block}
@@ -54,11 +60,12 @@ form.hide ~ #toggle{display:block}
 <header>
   <div>
     <h1>Luz en la elipse</h1>
-    <p>Todo rayo que sale de un foco rebota en la elipse y pasa por el otro. Cada paso por un foco duplica la bolita; al llegar al límite se dividen entre dos hasta quedar una, y el ciclo vuelve a empezar. Clic para lanzar otra.</p>
+    <p>Todo rayo que sale de un foco rebota y pasa por el otro. Cada paso por un foco duplica la bolita. Arrastra un foco para cambiar la forma; haz clic en otro lugar para lanzar una bolita.</p>
+    <div id="expl" hidden></div>
   </div>
   <div id="stats"><b id="count">1</b>bolitas · <span id="hits">0</span> pasos por foco<br><span id="phase">creciendo</span> · <span id="fps">–</span> fps</div>
 </header>
-<p id="nogl">Este navegador no tiene WebGL, que la animación necesita.</p>
+<p id="nogl">Este navegador no puede dibujar la animación.</p>
 <form id="f">
   <div class="btns">
     <button type="button" class="main" id="play">Pausa</button>
@@ -68,6 +75,26 @@ form.hide ~ #toggle{display:block}
     <button type="button" id="hide" aria-label="Ocultar controles">Ocultar</button>
   </div>
   <div class="sl" id="sl">
+  <label for="esc"><span>Escena</span><select id="esc">
+    <option value="">Elige una escena…</option>
+    <option value="fe-e75-v120-d30-t60-l8-m1-u1-x0">Explosión</option>
+    <option value="fe-e70-v80-d20-t45-l7-m1-u0-x0">Respiración</option>
+    <option value="fe-e80-v90-d25-t45-l9-m2-u0-x0">Oscilación</option>
+    <option value="fe-e20-v70-d35-t70-l9-m3-u0-x0">Casi círculo</option>
+    <option value="fc-v70-d40-t60-l9-m3-u0-x0">Estrella en el círculo</option>
+    <option value="fp-v70-d30-t70-l8-m1-u0-x0">Parábolas</option>
+    <option value="fe-e75-v35-d25-t90-l3-m1-u0-x1">Explicación paso a paso</option>
+  </select></label>
+  <label for="fig"><span>Figura</span><select id="fig">
+    <option value="elipse">Elipse</option>
+    <option value="circulo">Círculo</option>
+    <option value="parabola">Dos parábolas</option>
+  </select></label>
+  <label for="dm"><span>Al llegar al límite</span><select id="dm">
+    <option value="1">Dividirse hasta quedar 1</option>
+    <option value="2">Oscilar entre ½ y el límite</option>
+    <option value="3">Mantenerse (se desvían)</option>
+  </select></label>
   <label for="vol"><span>Volumen <output id="volO"></output></span><input type="range" id="vol" min="0" max="100" step="1" value="60"></label>
   <label for="speed"><span>Velocidad <output id="speedO"></output></span><input type="range" id="speed" min="0.1" max="2" step="0.05" value="0.6"></label>
   <label for="ecc"><span>Excentricidad <output id="eccO"></output></span><input type="range" id="ecc" min="0.2" max="0.95" step="0.01" value="0.75"></label>
@@ -75,6 +102,9 @@ form.hide ~ #toggle{display:block}
   <label for="trail"><span>Estela <output id="trailO"></output></span><input type="range" id="trail" min="5" max="120" step="1" value="45"></label>
   <label for="lim"><span>Límite <output id="limO"></output></span><input type="range" id="lim" min="1" max="20" step="1" value="8"></label>
   <label class="chk" for="inf"><input type="checkbox" id="inf"> Sin límite</label>
+  <label class="chk" for="xpl"><input type="checkbox" id="xpl"> Explicación</label>
+  <button type="button" id="share">Copiar enlace</button>
+  <label for="linkout" id="linkwrap" hidden><span>Copia este enlace</span><input id="linkout" readonly></label>
   </div>
 </form>
 <button type="button" id="toggle">Controles</button>
@@ -86,7 +116,7 @@ const ui={speed:$('speed'),ecc:$('ecc'),spread:$('spread'),trail:$('trail'),lim:
 const fmt={speed:v=>(+v).toFixed(2)+'×',ecc:v=>(+v).toFixed(2),spread:v=>v+'°',trail:v=>v,lim:v=>(2**v).toLocaleString('es'),vol:v=>v+'%'};
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 let HARD=1<<21;              // tope de memoria del modo sin límite: 2 097 152 bolitas
-const TOL=0.004,COOL=0.03;
+const TOL=0.004,COOL=0.03,P=0.5;   // P: distancia focal de las parábolas
 
 // ---------- simulación: arreglos tipados (sin objetos por bolita) ----------
 let dirty=true,cap=0,N=0,PX,PY,X,Y,DX,DY,CO,G,VP,VL;
@@ -104,45 +134,72 @@ function add(x,y,ang,g){
 }
 
 let a=1,b=1,c=0,ia2=1,ib2=1,hits=0,shrinking=false,par=0,pulses=[],running=!reduce;
+// SK: 0 = elipse o círculo, 1 = dos parábolas con el foco común en el origen
+let SK=0,FOC=[[0,0]],NX=0,NY=0;
 // sin límite: el tope es la memoria (HARD) o lo que aguante el equipo (perfCap, se ajusta solo)
 let perfCap=Infinity;
 function limit(){return $('inf').checked?Math.min(HARD,perfCap):2**(+ui.lim.value)}
-function shape(){const e=+ui.ecc.value;c=e;b=Math.sqrt(1-e*e);ia2=1;ib2=1/(b*b)}
-function pulse(x){if(pulses.length<40)pulses.push({x,t:0})}
+function shape(){
+  const f=$('fig').value;
+  if(f==='parabola'){SK=1;b=P;c=0;FOC=[[0,0]];return}
+  SK=0;const e=f==='circulo'?0:+ui.ecc.value;
+  c=e;b=Math.sqrt(1-e*e);ia2=1;ib2=1/(b*b);FOC=e?[[-c,0],[c,0]]:[[0,0]];
+}
+function pulse(x,y){if(pulses.length<40)pulses.push({x,y,t:0})}
+
+// menor t>0 en que A·t²+B·t+C pasa de negativo a positivo (salida de la región)
+function exitRoot(A,B,C){
+  if(A<1e-12)return B>1e-12?Math.max(0,-C/B):Infinity;
+  const D=B*B-4*A*C;if(D<0)return Infinity;
+  return Math.max(0,(-B+Math.sqrt(D))/(2*A));
+}
+// distancia hasta la pared a lo largo de la dirección
+function wallT(x,y,dx,dy){
+  if(SK===0)return exitRoot(dx*dx*ia2+dy*dy*ib2,2*(x*dx*ia2+y*dy*ib2),x*x*ia2+y*y*ib2-1);
+  // arriba: x² + 4P(y−P) ≤ 0   ·   abajo: x² − 4P(y+P) ≤ 0
+  const q=4*P;
+  return Math.min(exitRoot(dx*dx,2*x*dx+q*dy,x*x+q*(y-P)),exitRoot(dx*dx,2*x*dx-q*dy,x*x-q*(y+P)));
+}
+// normal hacia afuera en un punto del borde (queda en NX, NY)
+function normalAt(x,y){
+  let mx,my;
+  if(SK===0){mx=x*ia2;my=y*ib2}else{mx=2*x;my=y>=0?4*P:-4*P}
+  const ml=Math.hypot(mx,my);NX=mx/ml;NY=my/ml;
+}
 
 function step(ds){
-  const n0=N,lim=limit(),unl=$('inf').checked,spr=(+ui.spread.value)*Math.PI/180;
+  const n0=N,lim=limit(),unl=$('inf').checked,dm=+$('dm').value,spr=(+ui.spread.value)*Math.PI/180,nf=FOC.length;
   for(let i=n0-1;i>=0;i--){
     let x=X[i],y=Y[i],dx=DX[i],dy=DY[i],co=CO[i],g=G[i],rem=ds,dead=false,guard=0;
     PX[i]=x;PY[i]=y;
     while(rem>1e-12&&guard++<12){
-      // distancia hasta la pared a lo largo de la dirección (raíz positiva)
-      const A=dx*dx*ia2+dy*dy*ib2,B=2*(x*dx*ia2+y*dy*ib2),C=x*x*ia2+y*y*ib2-1;
-      const tw=Math.max(0,(-B+Math.sqrt(Math.max(0,B*B-4*A*C)))/(2*A));
-      const seg=Math.min(rem,tw),t0=co>0?co:0;
+      const tw=wallT(x,y,dx,dy),seg=Math.min(rem,tw),t0=co>0?co:0;
       // ¿cruza un foco en este tramo?
-      let tf=-1,fxh=0;
-      if(seg>=t0)for(let k=0;k<2;k++){
-        const fx=k?c:-c,t=(fx-x)*dx-y*dy;
-        if(t>=t0&&t<=seg&&Math.abs((fx-x)*dy+y*dx)<TOL&&(tf<0||t<tf)){tf=t;fxh=fx}
+      let tf=-1,fxh=0,fyh=0;
+      if(seg>=t0)for(let k=0;k<nf;k++){
+        const fx=FOC[k][0],fy=FOC[k][1],t=(fx-x)*dx+(fy-y)*dy;
+        if(t>=t0&&t<=seg&&Math.abs((fx-x)*dy-(fy-y)*dx)<TOL&&(tf<0||t<tf)){tf=t;fxh=fx;fyh=fy}
       }
       if(tf>=0){
-        x=fxh;y=0;rem-=tf;co=COOL;g++;hits++;pulse(fxh);
-        if(!shrinking&&N>=lim&&!unl){shrinking=true;par=0}
+        x=fxh;y=fyh;rem-=tf;co=COOL;g++;hits++;pulse(fxh,fyh);
+        if(!shrinking&&N>=lim&&!unl&&dm!==3){shrinking=true;par=0}
         if(shrinking){
           par^=1;
           if(par&&N>1){dead=true;evDiv++;evG=g;break}   // se divide entre dos: una de cada dos desaparece
         }else if(N<lim){
           const s=spr*(0.4+0.6*Math.random())*(Math.random()<.5?-1:1),an=Math.atan2(dy,dx)+s;
-          add(fxh,0,an,g);evDup++;evG=g;
+          add(fxh,fyh,an,g);evDup++;evG=g;
+        }else if(dm===3&&!unl){       // en el límite: en vez de duplicarse, se desvía
+          const an=Math.atan2(dy,dx)+spr*(0.4+0.6*Math.random())*(Math.random()<.5?-1:1);
+          dx=Math.cos(an);dy=Math.sin(an);evDup++;evG=g;
         }
         continue;
       }
       x+=dx*seg;y+=dy*seg;rem-=seg;co-=seg;
-      if(seg>=tw){   // rebote: reflexión respecto a la normal de la elipse
-        let mx=x*ia2,my=y*ib2;const ml=Math.hypot(mx,my);mx/=ml;my/=ml;
-        const d=dx*mx+dy*my;dx-=2*d*mx;dy-=2*d*my;
-        x-=mx*1e-7;y-=my*1e-7;
+      if(seg>=tw){   // rebote: reflexión respecto a la normal del borde
+        normalAt(x,y);
+        const d=dx*NX+dy*NY;dx-=2*d*NX;dy-=2*d*NY;
+        x-=NX*1e-7;y-=NY*1e-7;
       }
     }
     if(dead){        // quitar en O(1): la última ocupa su lugar
@@ -150,8 +207,31 @@ function step(ds){
       if(i!==l){PX[i]=PX[l];PY[i]=PY[l];X[i]=X[l];Y[i]=Y[l];DX[i]=DX[l];DY[i]=DY[l];CO[i]=CO[l];G[i]=G[l]}
     }else{X[i]=x;Y[i]=y;DX[i]=dx;DY[i]=dy;CO[i]=co;G[i]=g}
   }
-  if(shrinking&&N<=1)shrinking=false;
+  if(shrinking&&N<=(dm===2?Math.max(1,lim>>1):1))shrinking=false;
 }
+
+// ---------- rayo guía del modo explicación ----------
+let gh=null;
+function ghostReset(ang){const F=FOC[0];gh={x:F[0],y:F[1],dx:Math.cos(ang),dy:Math.sin(ang),pts:[[F[0],F[1]]],hit:null}}
+function ghostStep(ds){
+  let rem=ds,guard=0;
+  while(rem>1e-12&&guard++<12){
+    const tw=wallT(gh.x,gh.y,gh.dx,gh.dy),seg=Math.min(rem,tw);
+    gh.x+=gh.dx*seg;gh.y+=gh.dy*seg;rem-=seg;
+    if(seg>=tw){
+      normalAt(gh.x,gh.y);
+      const ix=gh.dx,iy=gh.dy,d=ix*NX+iy*NY;gh.dx-=2*d*NX;gh.dy-=2*d*NY;
+      gh.hit={x:gh.x,y:gh.y,nx:NX,ny:NY,ix,iy,ox:gh.dx,oy:gh.dy};
+      gh.x-=NX*1e-7;gh.y-=NY*1e-7;
+      gh.pts.push([gh.x,gh.y]);if(gh.pts.length>4)gh.pts.shift();
+    }
+  }
+}
+const EXPL={
+  elipse:'En el punto de rebote P, la normal (punteada) parte en dos el ángulo entre P→F₁ y P→F₂. Como el ángulo de llegada es igual al de salida (θ = θ), un rayo que sale de un foco siempre llega al otro. Además PF₁ + PF₂ vale siempre 2a.',
+  circulo:'En el círculo los dos focos se juntan en el centro. La normal en cualquier punto pasa por el centro, así que el rayo rebota de vuelta por el mismo camino y vuelve a cruzar el centro.',
+  parabola:'Dos parábolas comparten el foco F. Un rayo que sale de F rebota en una y sale paralelo al eje (θ = θ); al llegar a la otra parábola, su reflexión lo devuelve a F.'
+};
 
 // ---------- WebGL ----------
 const cv=$('gl'),ov=$('ov'),o=ov.getContext('2d');
@@ -217,6 +297,7 @@ function targets(){
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
 }
 function clearTrails(){
+  dirty=true;
   if(c2){c2.globalCompositeOperation='source-over';c2.fillStyle='#04060d';c2.fillRect(0,0,W,H);return}
   if(!gl)return;for(const f of fbo){gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
 
@@ -238,22 +319,24 @@ function resize(){
   geom();
 }
 const ro=new ResizeObserver(resize);ro.observe(document.body);
-const roPanel=new ResizeObserver(()=>{geom();clearTrails()});roPanel.observe($('f'));   // el panel cambia de alto (celular)
+const roPanel=new ResizeObserver(()=>{geom();clearTrails()});roPanel.observe($('f'));   // el panel o la explicación cambian de alto
+roPanel.observe(document.querySelector('header'));
 
 function reset(){
   shape();N=0;hits=0;shrinking=false;pulses=[];perfCap=Infinity;
-  add(-c,0,-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5),0);
-  pulse(-c);clearTrails();
+  const F=FOC[0],ang=-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5);
+  add(F[0],F[1],ang,0);ghostReset(ang);
+  pulse(F[0],F[1]);clearTrails();
 }
 
 // ---------- dibujo ----------
-function attribs(P){
-  gl.enableVertexAttribArray(P.ap);gl.vertexAttribPointer(P.ap,2,gl.FLOAT,false,12,0);
-  gl.enableVertexAttribArray(P.ag);gl.vertexAttribPointer(P.ag,1,gl.FLOAT,false,12,8);
+function attribs(Pr){
+  gl.enableVertexAttribArray(Pr.ap);gl.vertexAttribPointer(Pr.ap,2,gl.FLOAT,false,12,0);
+  gl.enableVertexAttribArray(Pr.ag);gl.vertexAttribPointer(Pr.ag,1,gl.FLOAT,false,12,8);
 }
-function useScene(P,k,ps){
-  gl.useProgram(P.p);gl.uniform2f(P.u.c,cx*dpr,cy*dpr);gl.uniform2f(P.u.res,fw,fh);
-  gl.uniform1f(P.u.s,S*dpr);gl.uniform1f(P.u.ps,ps);gl.uniform1f(P.u.k,k);
+function useScene(Pr,k,ps){
+  gl.useProgram(Pr.p);gl.uniform2f(Pr.u.c,cx*dpr,cy*dpr);gl.uniform2f(Pr.u.res,fw,fh);
+  gl.uniform1f(Pr.u.s,S*dpr);gl.uniform1f(Pr.u.ps,ps);gl.uniform1f(Pr.u.k,k);
 }
 function quad(t,f,sub,ex){
   gl.useProgram(PQ.p);gl.bindBuffer(gl.ARRAY_BUFFER,bufQ);
@@ -313,24 +396,88 @@ function render2d(dt,moved){
   }
   c2.globalAlpha=1;
 }
+
+// ---------- capa de dibujo encima: figura, focos, pulsos y explicación ----------
+const sx=x=>cx+x*S,sy=y=>cy+y*S;
+function shapePath(){
+  o.beginPath();
+  if(SK===0){o.ellipse(cx,cy,S,b*S,0,0,Math.PI*2);return}
+  const q=4*P,n=80;
+  for(let i=0;i<=n;i++){const x=-2*P+4*P*i/n;i?o.lineTo(sx(x),sy(P-x*x/q)):o.moveTo(sx(x),sy(P-x*x/q))}
+  for(let i=n;i>=0;i--){const x=-2*P+4*P*i/n;o.lineTo(sx(x),sy(x*x/q-P))}
+  o.closePath();
+}
+// arco entre dos direcciones (el lado corto)
+function arcBetween(px,py,r,a1,a2){
+  let d=a2-a1;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;
+  o.beginPath();o.arc(px,py,r,a1,a1+d,d<0);o.stroke();
+  return a1+d/2;
+}
+function label(t,x,y,col){o.fillStyle=col||'rgba(233,236,245,.9)';o.fillText(t,x,y)}
+function explain(){
+  if(!gh)return;
+  o.save();
+  // camino del rayo guía
+  o.lineWidth=2.5;o.strokeStyle='rgba(255,255,255,.95)';o.shadowColor='rgba(255,255,255,.8)';o.shadowBlur=8;
+  o.beginPath();gh.pts.forEach(([x,y],i)=>i?o.lineTo(sx(x),sy(y)):o.moveTo(sx(x),sy(y)));o.lineTo(sx(gh.x),sy(gh.y));o.stroke();
+  o.beginPath();o.arc(sx(gh.x),sy(gh.y),5,0,Math.PI*2);o.fillStyle='#fff';o.fill();
+  o.shadowBlur=0;
+  const h=gh.hit;
+  if(h){
+    const px=sx(h.x),py=sy(h.y),L=0.32*S,an=Math.atan2(-h.ny,-h.nx);
+    // tangente y normal en P
+    o.setLineDash([]);o.lineWidth=1;o.strokeStyle='rgba(255,255,255,.35)';
+    o.beginPath();o.moveTo(px-h.ny*L,py+h.nx*L);o.lineTo(px+h.ny*L,py-h.nx*L);o.stroke();
+    o.setLineDash([5,5]);o.lineWidth=1.5;o.strokeStyle='rgba(140,200,255,.95)';
+    o.beginPath();o.moveTo(px,py);o.lineTo(px-h.nx*L*1.4,py-h.ny*L*1.4);o.stroke();o.setLineDash([]);
+    label('normal',px-h.nx*L*1.55,py-h.ny*L*1.55,'rgba(140,200,255,.95)');
+    // ángulos iguales: llegada (−d_in) y salida (d_out) respecto a la normal
+    o.lineWidth=2;o.strokeStyle='rgba(255,207,90,.95)';
+    const m1=arcBetween(px,py,30,an,Math.atan2(-h.iy,-h.ix)),m2=arcBetween(px,py,30,an,Math.atan2(h.oy,h.ox));
+    const th=Math.acos(Math.max(-1,Math.min(1,h.ix*h.nx+h.iy*h.ny)))*180/Math.PI;
+    label('θ',px+Math.cos(m1)*44,py+Math.sin(m1)*44+4,'#ffcf5a');label('θ',px+Math.cos(m2)*44,py+Math.sin(m2)*44+4,'#ffcf5a');
+    label('P',px+h.nx*16,py+h.ny*16+4);
+    // elipse: distancias a los focos
+    const fig=$('fig').value;
+    let txt='θ = '+th.toFixed(1)+'° a la llegada y a la salida';
+    if(fig==='elipse'){
+      o.setLineDash([3,5]);o.lineWidth=1;o.strokeStyle='rgba(255,207,90,.6)';
+      for(const F of FOC){o.beginPath();o.moveTo(px,py);o.lineTo(sx(F[0]),sy(F[1]));o.stroke()}
+      o.setLineDash([]);
+      const d1=Math.hypot(h.x+c,h.y),d2=Math.hypot(h.x-c,h.y);
+      txt+=' · PF₁ + PF₂ = '+d1.toFixed(2)+' + '+d2.toFixed(2)+' = '+(d1+d2).toFixed(2)+' = 2a';
+    }
+    o.font='600 14px Outfit,system-ui,sans-serif';o.textAlign='center';
+    const ty=Math.min(H-8,sy(b)+24+(($('f').classList.contains('hide'))?0:0));
+    o.fillStyle='rgba(4,6,13,.7)';const w=o.measureText(txt).width+20;o.fillRect(cx-w/2,ty-17,w,24);
+    label(txt,cx,ty);
+  }
+  o.restore();
+}
 function overlay(dt){
   o.clearRect(0,0,W,H);
-  o.beginPath();o.ellipse(cx,cy,a*S,b*S,0,0,Math.PI*2);
+  shapePath();
   o.lineWidth=10;o.strokeStyle='rgba(255,214,120,.06)';o.stroke();
   o.lineWidth=2;o.strokeStyle='rgba(255,214,120,.55)';o.stroke();
-  o.setLineDash([4,6]);o.lineWidth=1;o.strokeStyle='rgba(255,255,255,.12)';
-  o.beginPath();o.moveTo(cx-S,cy);o.lineTo(cx+S,cy);o.stroke();o.setLineDash([]);
+  // eje
+  o.setLineDash([4,6]);o.lineWidth=1;o.strokeStyle='rgba(255,255,255,.12)';o.beginPath();
+  if(SK===0&&c>0){o.moveTo(cx-S,cy);o.lineTo(cx+S,cy)}else if(SK===1){o.moveTo(cx,sy(-P));o.lineTo(cx,sy(P))}
+  o.stroke();o.setLineDash([]);
+  // focos (en la elipse se pueden arrastrar: anillo)
   o.font='600 13px Outfit,system-ui,sans-serif';o.textAlign='center';
-  for(const[fx,l]of[[-c,'F₁'],[c,'F₂']]){
-    o.fillStyle='rgba(255,255,255,.9)';o.beginPath();o.arc(cx+fx*S,cy,3.5,0,Math.PI*2);o.fill();
-    o.fillStyle='rgba(233,236,245,.75)';o.fillText(l,cx+fx*S,cy+24);
-  }
+  const names=FOC.length===2?['F₁','F₂']:[SK===0?'F (centro)':'F'];
+  FOC.forEach(([fx,fy],i)=>{
+    o.fillStyle='rgba(255,255,255,.9)';o.beginPath();o.arc(sx(fx),sy(fy),3.5,0,Math.PI*2);o.fill();
+    if($('fig').value==='elipse'){o.lineWidth=1.5;o.strokeStyle=drag&&dragF===i?'rgba(255,207,90,.9)':'rgba(255,255,255,.28)';o.beginPath();o.arc(sx(fx),sy(fy),11,0,Math.PI*2);o.stroke()}
+    o.fillStyle='rgba(233,236,245,.75)';o.fillText(names[i],sx(fx),sy(fy)+26);
+  });
   for(const u of pulses){
     u.t+=dt;const q=u.t/0.9;if(q>=1)continue;
-    o.beginPath();o.arc(cx+u.x*S,cy,4+q*28,0,Math.PI*2);o.lineWidth=2;
+    o.beginPath();o.arc(sx(u.x),sy(u.y),4+q*28,0,Math.PI*2);o.lineWidth=2;
     o.strokeStyle=shrinking?`rgba(140,200,255,${0.6*(1-q)})`:`rgba(255,230,160,${0.6*(1-q)})`;o.stroke();
   }
   pulses=pulses.filter(u=>u.t<0.9);
+  if($('xpl').checked)explain();
 }
 
 // ---------- sonido (Web Audio) ----------
@@ -380,21 +527,74 @@ function stats(){
   const fps=frames/acc,unl=$('inf').checked;
   // tope automático: si el equipo no da más de ~28 fps, deja de crecer y recorta un poco
   if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(N>perfCap){N=perfCap;dirty=true}}
-  $('phase').textContent=shrinking?'dividiéndose entre dos':unl?(N>=HARD?'tope de memoria alcanzado':N>=perfCap?'tope de tu equipo alcanzado':'creciendo sin límite'):'creciendo';
+  $('phase').textContent=shrinking?'dividiéndose entre dos':unl?(N>=HARD?'tope de memoria alcanzado':N>=perfCap?'tope de tu equipo alcanzado':'creciendo sin límite'):N>=limit()&&$('dm').value==='3'?'en el límite: se desvían':'creciendo';
   if(c2)$('phase').textContent+=' · modo básico';
   $('fps').textContent=Math.round(fps);frames=0;acc=0;
 }
 function loop(t){
   const real=last?(t-last)/1000:0,dt=Math.min(0.05,real);last=t;
-  if(running)step((+ui.speed.value)*dt*0.9);
+  if(running){const ds=(+ui.speed.value)*dt*0.9;step(ds);if($('xpl').checked)ghostStep(ds)}
   render(dt,running);overlay(running?dt:0);sounds();
   frames++;acc+=real;if(acc>0.4)stats();   // fps reales (no los del paso de simulación, que se limita)
   requestAnimationFrame(loop);
 }
 
+// ---------- configuración en el enlace: #fe-e75-v60-d25-t45-l8-m1-u0-x0 ----------
+const FIGS={e:'elipse',c:'circulo',p:'parabola'};
+function syncUI(){
+  for(const k in ui)$(k+'O').textContent=fmt[k](ui[k].value);
+  ui.ecc.disabled=$('fig').value!=='elipse';ui.lim.disabled=$('inf').checked;
+  $('expl').hidden=!$('xpl').checked;$('expl').textContent=EXPL[$('fig').value];
+}
+function applyCode(code){
+  let any=false;
+  for(const tk of String(code).split('-')){
+    let m=tk.match(/^f([ecp])$/);
+    if(m){$('fig').value=FIGS[m[1]];any=true;continue}
+    m=tk.match(/^([evdtlmux])(\d{1,4})$/);if(!m)continue;
+    const n=+m[2];any=true;
+    switch(m[1]){
+      case'e':ui.ecc.value=n/100;break;case'v':ui.speed.value=n/100;break;
+      case'd':ui.spread.value=n;break;case't':ui.trail.value=n;break;case'l':ui.lim.value=n;break;
+      case'm':$('dm').value=String(Math.min(3,Math.max(1,n)));break;
+      case'u':$('inf').checked=n>0;break;case'x':$('xpl').checked=n>0;break;
+    }
+  }
+  if(!any)return false;
+  syncUI();geom();reset();return true;
+}
+function codeNow(){
+  const k=Object.keys(FIGS).find(x=>FIGS[x]===$('fig').value);
+  return['f'+k,'e'+Math.round(ui.ecc.value*100),'v'+Math.round(ui.speed.value*100),'d'+ui.spread.value,'t'+ui.trail.value,
+    'l'+ui.lim.value,'m'+$('dm').value,'u'+(+$('inf').checked),'x'+(+$('xpl').checked)].join('-');
+}
+
+// ---------- arrastrar los focos (solo en la elipse) ----------
+let drag=false,dragF=-1,dragged=false;
+function nearFocus(e){
+  if($('fig').value!=='elipse')return -1;
+  return FOC.findIndex(([fx,fy])=>Math.hypot(sx(fx)-e.clientX,sy(fy)-e.clientY)<22);
+}
+ov.addEventListener('pointerdown',e=>{
+  const i=nearFocus(e);if(i<0)return;
+  drag=true;dragF=i;dragged=false;ov.setPointerCapture(e.pointerId);ov.style.cursor='grabbing';e.preventDefault();
+});
+ov.addEventListener('pointermove',e=>{
+  if(!drag){ov.style.cursor=nearFocus(e)>=0?'grab':'crosshair';return}
+  const v=Math.min(0.95,Math.max(0.2,Math.abs((e.clientX-cx)/S)));
+  if(Math.abs(v-ui.ecc.value)<0.005)return;
+  ui.ecc.value=v.toFixed(2);$('eccO').textContent=fmt.ecc(ui.ecc.value);dragged=true;
+  geom();reset();
+});
+const endDrag=()=>{if(drag){drag=false;dragF=-1;ov.style.cursor='grab'}};
+ov.addEventListener('pointerup',endDrag);ov.addEventListener('pointercancel',endDrag);
+
 // ---------- controles ----------
 for(const k in ui){const out=$(k+'O'),show=()=>out.textContent=fmt[k](ui[k].value);ui[k].addEventListener('input',show);show()}
 ui.ecc.addEventListener('input',()=>{geom();reset()});
+$('fig').addEventListener('change',()=>{syncUI();geom();reset()});
+$('xpl').addEventListener('change',()=>{syncUI();if($('xpl').checked){geom();reset()}});
+$('esc').addEventListener('change',()=>{if($('esc').value)applyCode($('esc').value)});
 $('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;perfCap=Infinity;if($('inf').checked)shrinking=false});
 $('play').addEventListener('click',()=>{
   running=!running;$('play').textContent=running?'Pausa':'Seguir';
@@ -408,6 +608,15 @@ $('snd').addEventListener('click',async()=>{
   }catch(e){sound=false}
   $('snd').textContent=sound?'Sonido: sí':'Sonido: no';$('snd').setAttribute('aria-pressed',sound);
 });
+$('share').addEventListener('click',async()=>{
+  const code=codeNow();
+  try{history.replaceState(null,'','#'+code)}catch(e){}
+  const url=location.href.split('#')[0]+'#'+code;
+  let ok=false;try{await navigator.clipboard.writeText(url);ok=true}catch(e){}
+  $('share').textContent=ok?'¡Enlace copiado!':'Cópialo del cuadro';
+  $('linkwrap').hidden=ok;if(!ok){$('linkout').value=url;$('linkout').focus();$('linkout').select()}
+  setTimeout(()=>$('share').textContent='Copiar enlace',2200);
+});
 $('more').addEventListener('click',()=>{
   const op=$('f').classList.toggle('open');$('more').setAttribute('aria-expanded',op);$('more').textContent=op?'Cerrar ajustes':'Ajustes';
 });
@@ -416,20 +625,25 @@ document.addEventListener('visibilitychange',()=>{
   if(!AC||!sound)return;
   (document.hidden?AC.suspend():running?AC.resume():Promise.resolve()).catch(()=>{});
 });
+addEventListener('hashchange',()=>applyCode(location.hash.slice(1)));
 ui.vol.addEventListener('input',()=>{if(AC)master.gain.setTargetAtTime(vol(),AC.currentTime,0.05)});
 $('reset').addEventListener('click',reset);
 $('hide').addEventListener('click',()=>{$('f').classList.add('hide');geom();clearTrails()});
 $('toggle').addEventListener('click',()=>{$('f').classList.remove('hide');geom();clearTrails()});
 $('f').addEventListener('submit',e=>e.preventDefault());
-addEventListener('keydown',e=>{if(e.code==='Space'&&!/BUTTON|INPUT/.test(e.target.tagName)){e.preventDefault();$('play').click()}});
+addEventListener('keydown',e=>{if(e.code==='Space'&&!/BUTTON|INPUT|SELECT/.test(e.target.tagName)){e.preventDefault();$('play').click()}});
 ov.addEventListener('click',e=>{
-  const x=(e.clientX-cx)/S,y=(e.clientY-cy)/S,fx=Math.abs(x+c)<Math.abs(x-c)?-c:c;
-  if(Math.hypot(x-fx,y)<1e-3||N>=HARD)return;
-  add(fx,0,Math.atan2(y,x-fx),0);pulse(fx);
+  if(dragged){dragged=false;return}           // fue un arrastre, no un clic
+  if(nearFocus(e)>=0)return;
+  const x=(e.clientX-cx)/S,y=(e.clientY-cy)/S;
+  let F=FOC[0];for(const G2 of FOC)if(Math.hypot(x-G2[0],y-G2[1])<Math.hypot(x-F[0],y-F[1]))F=G2;
+  if(Math.hypot(x-F[0],y-F[1])<1e-3||N>=HARD)return;
+  add(F[0],F[1],Math.atan2(y-F[1],x-F[0]),0);pulse(F[0],F[1]);
   if(sound&&AC&&running)note(880,1.2,false,0.18);
 });
 
-resize();reset();
+syncUI();resize();
+if(!applyCode(location.hash.slice(1)))reset();
 if(reduce)$('play').textContent='Seguir';
 requestAnimationFrame(loop);
 }
