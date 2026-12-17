@@ -124,6 +124,7 @@ form.hide ~ #toggle{display:block}
   <label class="chk" for="glow"><input type="checkbox" id="glow" checked> Resplandor</label>
   <label class="chk" for="flash"><input type="checkbox" id="flash" checked> Destellos</label>
   <label class="chk" for="graph"><input type="checkbox" id="graph" checked> Gráfica</label>
+  <label class="chk" for="gpu"><input type="checkbox" id="gpu" checked> Física en la GPU</label>
   <button type="button" id="share">Copiar enlace</button>
   <label for="linkout" id="linkwrap" hidden><span>Copia este enlace</span><input id="linkout" readonly></label>
   </div>
@@ -358,6 +359,281 @@ function clearTrails(){
   if(c2){c2.globalCompositeOperation='source-over';c2.fillStyle='#04060d';c2.fillRect(0,0,W,H);return}
   if(!gl)return;for(const f of fbo){gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
 
+// ---------- física en la GPU (WebGL2) ----------
+// Las bolitas viven juntas en los casilleros 0…N−1 de unas texturas:
+//   A = (x, y, dx, dy)   B = (enfriamiento, generación, x anterior, y anterior)
+// Cada cuadro: 1) un shader mueve cada bolita y marca si sigue viva y si tuvo hija;
+// 2) una pirámide de sumas (mipmaps) cuenta vivas e hijas; 3) cada casillero nuevo k baja por la
+// pirámide para encontrar qué bolita le toca (primero todas las madres, después las hijas).
+// Así el trabajo y el dibujo son proporcionales a las bolitas vivas, no a la capacidad.
+const isGL2=!!gl&&typeof WebGL2RenderingContext!=='undefined'&&gl instanceof WebGL2RenderingContext;
+const GW=2048;
+let GHARD=1<<21,Q=null,useGPU=false;
+const V3=`#version 300 es
+in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
+const GCOM=`
+float exitRoot(float a,float b,float c){
+  if(a<1e-12)return b>1e-12?max(0.,-c/b):1e9;
+  float D=b*b-4.*a*c;if(D<0.)return 1e9;return max(0.,(-b+sqrt(D))/(2.*a));}
+float hash(float n){return fract(sin(n*12.9898+seed*78.233)*43758.5453);}`;
+// paso 1: física de cada bolita
+const FU=`#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D A,B;
+uniform int Wt,N,SK,nf;
+uniform float ds,ia2,ib2,P,tol,cool,seed,spawnOK,killP,deflect,spr;
+uniform vec4 FO;
+layout(location=0) out vec4 oA;layout(location=1) out vec4 oB;layout(location=2) out vec4 oC;layout(location=3) out vec4 oD;
+${GCOM}
+float wallT(vec2 p,vec2 d){
+  if(SK==0)return exitRoot(d.x*d.x*ia2+d.y*d.y*ib2,2.*(p.x*d.x*ia2+p.y*d.y*ib2),p.x*p.x*ia2+p.y*p.y*ib2-1.);
+  float q=4.*P;
+  return min(exitRoot(d.x*d.x,2.*p.x*d.x+q*d.y,p.x*p.x+q*(p.y-P)),exitRoot(d.x*d.x,2.*p.x*d.x-q*d.y,p.x*p.x-q*(p.y+P)));}
+vec2 normalAt(vec2 p){return normalize(SK==0?vec2(p.x*ia2,p.y*ib2):vec2(2.*p.x,p.y>=0.?4.*P:-4.*P));}
+void main(){
+  ivec2 ij=ivec2(gl_FragCoord.xy);int k=ij.y*Wt+ij.x;
+  oA=vec4(0.);oB=vec4(0.);oC=vec4(0.);oD=vec4(0.);
+  if(k>=N)return;
+  vec4 a=texelFetch(A,ij,0),b=texelFetch(B,ij,0);
+  float slot=float(k);
+  vec2 p=a.xy,d=a.zw,p0=p;float co=b.x,g=b.y,rem=ds,cr=0.,fx=0.,kid=0.,bounced=0.;bool dead=false;
+  vec4 child=vec4(0.);vec2 bp=vec2(0.);
+  for(int it=0;it<12;it++){
+    if(rem<=1e-9)break;
+    float tw=wallT(p,d),seg=min(rem,tw),t0=co>0.?co:0.,tf=-1.;vec2 F=vec2(0.);
+    if(seg>=t0)for(int q=0;q<2;q++){
+      if(q>=nf)break;
+      vec2 f=q==0?FO.xy:FO.zw,r=f-p;float t=dot(r,d);
+      if(t>=t0&&t<=seg&&abs(r.x*d.y-r.y*d.x)<tol&&(tf<0.||t<tf)){tf=t;F=f;}
+    }
+    if(tf>=0.){
+      p=F;rem-=tf;co=cool;g+=1.;cr=1.;fx=F.x;
+      if(killP>0.&&hash(slot*7.13+g)<killP){dead=true;break;}     // se divide entre dos
+      if(spawnOK>.5&&kid<.5){kid=1.;child=vec4(F,atan(d.y,d.x),mod(g,1000.));}
+      else if(deflect>.5){
+        float an=atan(d.y,d.x)+spr*(.4+.6*hash(slot*1.7+g))*(hash(slot*3.1+g)<.5?-1.:1.);d=vec2(cos(an),sin(an));
+      }
+      continue;
+    }
+    p+=d*seg;rem-=seg;co-=seg;
+    if(seg>=tw){vec2 n=normalAt(p);d-=2.*dot(d,n)*n;p-=n*1e-6;bounced=1.;bp=p;}
+  }
+  oC=vec4(dead?0.:1.,kid,cr,cr*fx);
+  if(dead)return;
+  oA=vec4(p,d);oB=vec4(co,mod(g,1000.),p0);
+  oD=kid>.5?child:(bounced>.5?vec4(bp,9.,mod(g,1000.)):vec4(0.));
+}`;
+// paso 2: suma 2×2 hacia el siguiente nivel de la pirámide
+const FR=`#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D T;out vec4 o;
+void main(){ivec2 q=ivec2(gl_FragCoord.xy)*2,sz=textureSize(T,0);vec4 s=vec4(0.);
+  for(int y=0;y<2;y++)for(int x=0;x<2;x++){ivec2 r=q+ivec2(x,y);if(r.x<sz.x&&r.y<sz.y)s+=texelFetch(T,r,0);}
+  o=s;}`;
+// paso 3: cada casillero nuevo busca su bolita bajando por la pirámide
+const FK=`#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D A1,B1,C,D;
+uniform int Wt,L,Nn,N0;uniform float spr,cool,seed;
+layout(location=0) out vec4 o0;layout(location=1) out vec4 o1;
+${GCOM}
+void main(){
+  ivec2 ij=ivec2(gl_FragCoord.xy);int k=ij.y*Wt+ij.x;
+  o0=vec4(0.);o1=vec4(0.);
+  if(k>=Nn)return;
+  float Np=texelFetch(C,ivec2(0),L).x;
+  int ch=float(k)<Np?0:1;float idx=ch==0?float(k):float(k)-Np;
+  // si no murió ninguna, cada madre se queda en su casillero: copia directa, sin recorrer la pirámide
+  if(ch==0&&Np>float(N0)-.5){o0=texelFetch(A1,ij,0);o1=texelFetch(B1,ij,0);return;}
+  ivec2 pos=ivec2(0);
+  for(int lv=15;lv>=0;lv--){
+    if(lv>=L)continue;
+    pos*=2;ivec2 sz=textureSize(C,lv);bool f=false;
+    for(int c=0;c<4;c++){
+      if(f)break;
+      ivec2 q=pos+ivec2(c&1,c>>1);
+      if(q.x>=sz.x||q.y>=sz.y)continue;
+      vec4 t=texelFetch(C,q,lv);float v=ch==0?t.x:t.y;
+      if(idx<v){pos=q;f=true;}else idx-=v;
+    }
+  }
+  if(ch==0){o0=texelFetch(A1,pos,0);o1=texelFetch(B1,pos,0);return;}
+  vec4 d=texelFetch(D,pos,0);float s=float(pos.y*Wt+pos.x);
+  float an=d.z+spr*(.4+.6*hash(s*1.3+d.w))*(hash(s*2.7+d.w)<.5?-1.:1.);
+  o0=vec4(d.xy,cos(an),sin(an));o1=vec4(cool,d.w,d.xy);
+}`;
+// dibujo: puntos (cabezas) y líneas (del lugar anterior al actual), leyendo las texturas
+const VPG=`#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D SA,SB;uniform int Wt;uniform vec2 c,res;uniform float s,ps;out float vg;
+void main(){int i=gl_VertexID;ivec2 ij=ivec2(i%Wt,i/Wt);vec4 a=texelFetch(SA,ij,0),b=texelFetch(SB,ij,0);
+  vec2 q=c+a.xy*s;gl_Position=vec4(q.x/res.x*2.-1.,1.-q.y/res.y*2.,0.,1.);gl_PointSize=ps;vg=b.y;}`;
+const VLG=`#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D SA,SB;uniform int Wt,stride,off,N;uniform vec2 c,res;uniform float s;out float vg;
+void main(){int i=(gl_VertexID/2)*stride+off,e=gl_VertexID%2;
+  if(i>=N){gl_Position=vec4(2.,2.,2.,1.);vg=0.;return;}
+  ivec2 ij=ivec2(i%Wt,i/Wt);vec4 a=texelFetch(SA,ij,0),b=texelFetch(SB,ij,0);
+  vec2 q=c+(e==1?a.xy:b.zw)*s;gl_Position=vec4(q.x/res.x*2.-1.,1.-q.y/res.y*2.,0.,1.);vg=b.y;}`;
+const FL3=`#version 300 es
+precision mediump float;in float vg;uniform float k;${HUE}out vec4 o;
+void main(){o=vec4(mix(hc(vg),vec3(1.),.3)*k,1.);}`;
+const FP3=`#version 300 es
+precision mediump float;in float vg;uniform float k;${HUE}out vec4 o;
+void main(){vec2 d=gl_PointCoord-.5;float r=dot(d,d)*4.;if(r>1.)discard;
+vec3 col=hc(vg)*exp(-r*4.)*.8+vec3(exp(-r*22.));o=vec4(col*k,1.);}`;
+function progChecked(vs,fs){
+  const p=gl.createProgram();
+  for(const[t,s]of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+    const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){console.warn('GPU:',gl.getShaderInfoLog(sh));return null}
+    gl.attachShader(p,sh);
+  }
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){console.warn('GPU:',gl.getProgramInfoLog(p));return null}
+  const u={},n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+  for(let i=0;i<n;i++){const nm=gl.getActiveUniform(p,i).name;u[nm]=gl.getUniformLocation(p,nm)}
+  return{p,u,ap:gl.getAttribLocation(p,'p')};
+}
+function gpuInit(){
+  if(!isGL2||!gl.getExtension('EXT_color_buffer_float'))return false;
+  if(gl.getParameter(gl.MAX_DRAW_BUFFERS)<4)return false;
+  const U=progChecked(V3,FU),R=progChecked(V3,FR),K=progChecked(V3,FK),Pt=progChecked(VPG,FP3),Ln=progChecked(VLG,FL3);
+  if(!U||!R||!K||!Pt||!Ln)return false;
+  Q={U,R,K,Pt,Ln,cap:0,tex:[],fbs:[],px:new Float32Array(4),smp:new Float32Array(64)};
+  return true;
+}
+function mkTex(w,h,levels=1){
+  const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,levels,gl.RGBA32F,w,h);
+  // con varios niveles el filtro debe usar mipmaps, o texelFetch no ve los niveles de arriba
+  for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,levels>1?gl.NEAREST_MIPMAP_NEAREST:gl.NEAREST],[gl.TEXTURE_MAG_FILTER,gl.NEAREST],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+  Q.tex.push(t);return t;
+}
+function mkFB(atts){
+  const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+  atts.forEach(([t,lv],i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,lv));
+  gl.drawBuffers(atts.map((_,i)=>gl.COLOR_ATTACHMENT0+i));
+  Q.fbs.push(f);
+  return gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE?f:null;
+}
+function gpuFree(){for(const t of Q.tex)gl.deleteTexture(t);for(const f of Q.fbs)gl.deleteFramebuffer(f);Q.tex=[];Q.fbs=[];Q.cap=0}
+function gpuAlloc(capN){
+  gpuFree();
+  while(gl.getError()!==gl.NO_ERROR){}
+  const w=Math.min(GW,capN),h=Math.max(1,capN/w),L=Math.log2(Math.max(w,h));
+  Q.w=w;Q.h=h;Q.L=L;
+  Q.SA=mkTex(w,h);Q.SB=mkTex(w,h);Q.TA=mkTex(w,h);Q.TB=mkTex(w,h);Q.D=mkTex(w,h);Q.C=mkTex(w,h,L+1);
+  Q.f1=mkFB([[Q.TA,0],[Q.TB,0],[Q.C,0],[Q.D,0]]);
+  Q.f2=mkFB([[Q.SA,0],[Q.SB,0]]);
+  Q.lv=[];for(let l=1;l<=L;l++)Q.lv.push(mkFB([[Q.C,l]]));
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  if(!Q.f1||!Q.f2||Q.lv.some(f=>!f)||gl.getError()===gl.OUT_OF_MEMORY){gpuFree();return false}
+  Q.cap=capN;return true;
+}
+function gpuCap(){return $('inf').checked?GHARD:Math.min(GHARD,2**(+ui.lim.value))}
+function gpuWrite(slot,a,b){
+  const x=slot%Q.w,y=Math.floor(slot/Q.w);
+  gl.bindTexture(gl.TEXTURE_2D,Q.SA);gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,1,1,gl.RGBA,gl.FLOAT,new Float32Array(a));
+  gl.bindTexture(gl.TEXTURE_2D,Q.SB);gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,1,1,gl.RGBA,gl.FLOAT,new Float32Array(b));
+}
+function gpuReset(F,ang){
+  const capN=gpuCap();
+  if(Q.cap!==capN){
+    let ok=gpuAlloc(capN);
+    while(!ok&&GHARD>1<<16&&$('inf').checked){GHARD>>=1;ok=gpuAlloc(gpuCap())}   // poca memoria: tope menor
+    if(!ok)return false;
+  }
+  Q.N=1;Q.seed=0;
+  gpuWrite(0,[F[0],F[1],Math.cos(ang),Math.sin(ang)],[COOL,0,F[0],F[1]]);
+  return true;
+}
+function gpuLaunch(F,ang){
+  if(Q.N>=Q.cap)return;
+  gpuWrite(Q.N,[F[0],F[1],Math.cos(ang),Math.sin(ang)],[COOL,0,F[0],F[1]]);Q.N++;N=Q.N;dirty=true;
+}
+function bindT(u,name,unit,t){if(u[name]){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(u[name],unit)}}
+function gpuStep(ds){
+  const unl=$('inf').checked,dm=+$('dm').value,capN=Q.cap,n0=Q.N;
+  const lim=unl?Math.min(capN,Math.max(1,Math.floor(perfCap))):capN;
+  const rows=Math.ceil(n0/Q.w);
+  for(let i=0;i<4;i++)gl.disableVertexAttribArray(i);
+  gl.disable(gl.BLEND);
+  // 1) física
+  gl.bindFramebuffer(gl.FRAMEBUFFER,Q.f1);
+  gl.clearBufferfv(gl.COLOR,2,[0,0,0,0]);           // conteos en cero fuera de las vivas
+  gl.viewport(0,0,Q.w,rows);
+  const U=Q.U,u=U.u;gl.useProgram(U.p);
+  bindT(u,'A',0,Q.SA);bindT(u,'B',1,Q.SB);
+  gl.uniform1i(u.Wt,Q.w);gl.uniform1i(u.N,n0);gl.uniform1i(u.SK,SK);gl.uniform1i(u.nf,FOC.length);
+  gl.uniform4f(u.FO,FOC[0][0],FOC[0][1],FOC[1]?FOC[1][0]:0,FOC[1]?FOC[1][1]:0);
+  gl.uniform1f(u.ds,ds);gl.uniform1f(u.ia2,ia2);gl.uniform1f(u.ib2,ib2);gl.uniform1f(u.P,P);
+  gl.uniform1f(u.tol,TOL);gl.uniform1f(u.cool,COOL);gl.uniform1f(u.spr,(+ui.spread.value)*Math.PI/180);
+  gl.uniform1f(u.seed,(Q.seed=(Q.seed+1)%997));
+  gl.uniform1f(u.spawnOK,!shrinking&&n0<lim?1:0);
+  gl.uniform1f(u.killP,shrinking&&n0>1?0.5:0);
+  gl.uniform1f(u.deflect,!unl&&dm===3&&n0>=lim?1:0);
+  fsq(U);
+  // 2) pirámide de sumas: cada nivel lee solo el nivel anterior (sin bucle de lectura y escritura)
+  const R=Q.R;gl.useProgram(R.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,Q.C);gl.uniform1i(R.u.T,0);
+  for(let l=1;l<=Q.L;l++){
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_BASE_LEVEL,l-1);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,l-1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,Q.lv[l-1]);gl.viewport(0,0,Math.max(1,Q.w>>l),Math.max(1,Q.h>>l));fsq(R);
+  }
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_BASE_LEVEL,0);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,Q.L);
+  // 3) acomodar: primero las madres vivas, después las hijas, hasta el tope
+  const nmax=Math.min(lim,2*n0+1),rows2=Math.ceil(nmax/Q.w);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,Q.f2);gl.viewport(0,0,Q.w,rows2);
+  const K=Q.K,v=K.u;gl.useProgram(K.p);
+  bindT(v,'A1',0,Q.TA);bindT(v,'B1',1,Q.TB);bindT(v,'C',2,Q.C);bindT(v,'D',3,Q.D);
+  gl.uniform1i(v.Wt,Q.w);gl.uniform1i(v.L,Q.L);gl.uniform1i(v.Nn,nmax);gl.uniform1i(v.N0,n0);
+  gl.uniform1f(v.spr,(+ui.spread.value)*Math.PI/180);gl.uniform1f(v.cool,COOL);gl.uniform1f(v.seed,Q.seed);
+  fsq(K);
+  // 4) leer los totales (1 píxel) y una muestra de rebotes (16 píxeles)
+  gl.bindFramebuffer(gl.FRAMEBUFFER,Q.L?Q.lv[Q.L-1]:Q.f1);gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  if(!Q.L)gl.readBuffer(gl.COLOR_ATTACHMENT2);
+  gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,Q.px);
+  const ns=Math.min(16,Q.w,n0);
+  if(ns){gl.bindFramebuffer(gl.FRAMEBUFFER,Q.f1);gl.readBuffer(gl.COLOR_ATTACHMENT3);gl.readPixels(0,0,ns,1,gl.RGBA,gl.FLOAT,Q.smp)}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,fw,fh);gl.activeTexture(gl.TEXTURE0);
+  const np=Math.round(Q.px[0]),nc=Math.round(Q.px[1]),cross=Math.round(Q.px[2]);
+  const nn=Math.min(lim,np+nc,nmax);
+  hits+=cross;evPan+=Q.px[3];evPanN+=cross;
+  if(shrinking)evDiv+=Math.max(0,n0-nn);else evDup+=Math.max(0,nn-n0);
+  if(cross)evG=(evG+1)%10;
+  Q.N=nn;N=nn;
+  const sPos=sound&&$('tono').value==='pos',fl=$('flash').checked;
+  for(let k=0;k<ns;k++)if(Q.smp[4*k+2]===9){
+    const x=Q.smp[4*k],y=Q.smp[4*k+1],g=Q.smp[4*k+3];
+    if(fl&&flashes.length<90&&k<6)flashes.push({x,y,g,t:0});
+    if(sPos){evB++;evBA=Math.atan2(y/b,x);evBX=x}
+  }
+  // ciclo del límite: dividirse entre dos y volver a crecer
+  if(!shrinking){if(!unl&&dm!==3&&nn>=capN&&capN>1)shrinking=true}
+  else if(nn<=(dm===2?capN/2:1))shrinking=false;
+}
+function useSceneG(Pr,k,ps){
+  const u=Pr.u;gl.useProgram(Pr.p);
+  gl.uniform2f(u.c,cx*dpr,cy*dpr);gl.uniform2f(u.res,fw,fh);gl.uniform1f(u.s,S*dpr);gl.uniform1f(u.k,k);gl.uniform1f(u.pal,PAL);gl.uniform1i(u.Wt,Q.w);
+  if(u.ps)gl.uniform1f(u.ps,ps);
+  bindT(u,'SA',0,Q.SA);bindT(u,'SB',1,Q.SB);gl.activeTexture(gl.TEXTURE0);
+}
+// presupuesto de dibujo: con muchísimas bolitas, cada cuadro dibuja la estela de una parte (rotando cuál)
+// con el brillo compensado; como la estela dura varios cuadros, a esa densidad no se nota
+const DRAW_MAX=150000;
+function gpuDrawTrail(k,tiny){
+  for(let i=0;i<4;i++)gl.disableVertexAttribArray(i);
+  const st=Math.max(1,Math.ceil(Q.N/DRAW_MAX)),off=(Q.seed||0)%st,cnt=Math.ceil((Q.N-off)/st);
+  useSceneG(Q.Ln,k*st,1);gl.uniform1i(Q.Ln.u.stride,st);gl.uniform1i(Q.Ln.u.off,off);gl.uniform1i(Q.Ln.u.N,Q.N);
+  gl.drawArrays(gl.LINES,0,cnt*2);
+  if(Q.N>50000)return;            // con tantas, las líneas bastan: se omiten los puntos
+  useSceneG(Q.Pt,k*0.3,tiny);gl.drawArrays(gl.POINTS,0,Q.N);
+}
+function gpuDrawHeads(k,big){
+  for(let i=0;i<4;i++)gl.disableVertexAttribArray(i);
+  useSceneG(Q.Pt,k,big);gl.drawArrays(gl.POINTS,0,Q.N);
+}
+const gpuOK=gl?gpuInit():false;
+
 // ---------- tamaño y escala ----------
 let W=0,H=0,dpr=1,S=1,cx=0,cy=0;
 function geom(){
@@ -383,7 +659,10 @@ roPanel.observe(document.querySelector('header'));
 function reset(){
   shape();N=0;hits=0;shrinking=false;pulses=[];flashes=[];hist=[];perfCap=Infinity;
   const F=FOC[0],ang=-Math.PI/2+0.9*(Math.random()-.5)+Math.PI*(Math.random()<.5);
-  add(F[0],F[1],ang,0);ghostReset(ang);
+  useGPU=gpuOK&&$('gpu').checked;
+  if(useGPU&&!gpuReset(F,ang)){useGPU=false;$('gpu').checked=false;$('gpu').disabled=true}   // sin memoria: CPU
+  if(useGPU){N=1;dirty=true}else add(F[0],F[1],ang,0);
+  ghostReset(ang);
   pulse(F[0],F[1]);clearTrails();
 }
 
@@ -433,7 +712,7 @@ function render(dt,moved){
   if(c2)return render2d(dt,moved);
   if(!gl)return;
   if(!moved&&!dirty)return;      // en pausa y sin cambios: la imagen anterior se queda en pantalla
-  upload();dirty=false;
+  if(!useGPU)upload();dirty=false;
   const many=N>50000;            // con tantas bolitas los destellos ya no se distinguen: se omiten
   const k=bright(),tiny=(many?1:Math.max(2,Math.min(5,5*Math.sqrt(400/N))))*dpr;
   gl.viewport(0,0,fw,fh);
@@ -442,8 +721,11 @@ function render(dt,moved){
     const nxt=1-cur;gl.bindFramebuffer(gl.FRAMEBUFFER,fbo[nxt]);gl.disable(gl.BLEND);
     quad(tex[cur],Math.pow(0.03,dt*60/(+ui.trail.value)),TF.hdr?0.0006:2/255,0);
     gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
-    useScene(PL,k,1);gl.bindBuffer(gl.ARRAY_BUFFER,bufL);attribs(PL);gl.drawArrays(gl.LINES,0,N*2);
-    useScene(PP,k*0.3,tiny);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+    if(useGPU)gpuDrawTrail(k,tiny);
+    else{
+      useScene(PL,k,1);gl.bindBuffer(gl.ARRAY_BUFFER,bufL);attribs(PL);gl.drawArrays(gl.LINES,0,N*2);
+      useScene(PP,k*0.3,tiny);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+    }
     cur=nxt;
   }
   const glow=$('glow').checked;
@@ -454,7 +736,8 @@ function render(dt,moved){
   if(many)return;
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
   const big=Math.max(3,Math.min(36,36*Math.sqrt(60/N)))*dpr;
-  useScene(PP,Math.min(1,26/Math.sqrt(N)),big);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N);
+  if(useGPU)gpuDrawHeads(Math.min(1,26/Math.sqrt(N)),big);
+  else{useScene(PP,Math.min(1,26/Math.sqrt(N)),big);gl.bindBuffer(gl.ARRAY_BUFFER,bufP);attribs(PP);gl.drawArrays(gl.POINTS,0,N)}
 }
 // plan B sin WebGL: canvas 2D, la estela se apaga pintando encima un velo oscuro
 // mismo tono que el shader, para el modo 2D, los destellos y la gráfica
@@ -655,14 +938,14 @@ function stats(){
   $('hits').textContent=hits.toLocaleString('es');
   const fps=frames/acc,unl=$('inf').checked;
   // tope automático: si el equipo no da más de ~28 fps, deja de crecer y recorta un poco
-  if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(N>perfCap){N=perfCap;dirty=true}}
+  if(unl&&running&&!document.hidden&&fps<28&&N>30000){perfCap=Math.floor(N*0.8);if(!useGPU&&N>perfCap){N=perfCap;dirty=true}}
   $('phase').textContent=shrinking?'dividiéndose entre dos':unl?(N>=HARD?'tope de memoria alcanzado':N>=perfCap?'tope de tu equipo alcanzado':'creciendo sin límite'):N>=limit()&&$('dm').value==='3'?'en el límite: se desvían':'creciendo';
   if(c2)$('phase').textContent+=' · modo básico';
   $('fps').textContent=Math.round(fps);frames=0;acc=0;
 }
 function loop(t){
   const real=last?(t-last)/1000:0,dt=Math.min(0.05,real);last=t;
-  if(running){const ds=(+ui.speed.value)*dt*0.9;step(ds);if($('xpl').checked)ghostStep(ds)}
+  if(running){const ds=(+ui.speed.value)*dt*0.9;if(useGPU)gpuStep(ds);else step(ds);if($('xpl').checked)ghostStep(ds)}
   if(running&&(gacc+=dt)>0.1){gacc=0;hist.push(Math.log2(Math.max(1,N)));if(hist.length>HN)hist.shift()}
   render(dt,running);overlay(running?dt:0);sounds();
   frames++;acc+=real;if(acc>0.4)stats();   // fps reales (no los del paso de simulación, que se limita)
@@ -739,7 +1022,11 @@ $('fs').addEventListener('click',()=>{
 document.addEventListener('fullscreenchange',()=>{$('fs').textContent=document.fullscreenElement?'Salir de pantalla completa':'Pantalla completa'});
 addEventListener('keydown',e=>{if(e.code==='KeyF'&&!e.ctrlKey&&!e.metaKey&&!/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))$('fs').click()});
 $('esc').addEventListener('change',()=>{if($('esc').value)applyCode($('esc').value)});
-$('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;perfCap=Infinity;if($('inf').checked)shrinking=false});
+$('inf').addEventListener('change',()=>{ui.lim.disabled=$('inf').checked;perfCap=Infinity;if($('inf').checked)shrinking=false;if(useGPU)reset()});
+// en la GPU el tamaño de las texturas depende del límite: cambiarlo reinicia
+ui.lim.addEventListener('change',()=>{if(useGPU)reset()});
+$('gpu').addEventListener('change',reset);
+if(!gpuOK){$('gpu').checked=false;$('gpu').disabled=true}
 $('play').addEventListener('click',()=>{
   running=!running;$('play').textContent=running?'Pausa':'Seguir';
   if(AC&&sound)(running?AC.resume():AC.suspend()).catch(()=>{});
@@ -783,7 +1070,8 @@ ov.addEventListener('click',e=>{
   const x=(e.clientX-cx)/S,y=(e.clientY-cy)/S;
   let F=FOC[0];for(const G2 of FOC)if(Math.hypot(x-G2[0],y-G2[1])<Math.hypot(x-F[0],y-F[1]))F=G2;
   if(Math.hypot(x-F[0],y-F[1])<1e-3||N>=HARD)return;
-  add(F[0],F[1],Math.atan2(y-F[1],x-F[0]),0);pulse(F[0],F[1]);
+  if(useGPU)gpuLaunch(F,Math.atan2(y-F[1],x-F[0]));else add(F[0],F[1],Math.atan2(y-F[1],x-F[0]),0);
+  pulse(F[0],F[1]);
   if(sound&&AC&&running)note(880,1.2,'dup',0.18,F[0]*0.85);
 });
 
